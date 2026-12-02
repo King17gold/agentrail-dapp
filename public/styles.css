@@ -266,3 +266,20 @@ dialog::backdrop { background: #070907bc; backdrop-filter: blur(4px); }
   .asset-table th:first-child, .asset-table td:first-child { padding-left: 11px; }
   .asset-table th:last-child, .asset-table td:last-child { padding-right: 11px; }
 }
+
+.checkout-grid { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr); gap:19px; align-items:start; }
+.report-network { cursor:default; }
+.report-hero .hero-value { font-size:clamp(34px,3.5vw,54px); max-width:12ch; }
+.report-hero .hero-detail { max-width:30ch; }
+.report-card { display:flex; flex-wrap:wrap; align-items:center; padding:0 18px 17px; gap:10px; }
+.report-desc { flex:1 1 160px; min-width:0; }
+.report-desc p,.report-summary,.report-helper { color:var(--subtle); font-size:12px; overflow-wrap:anywhere; }
+.report-desc p { margin-top:4px; }
+.report-price { display:flex; gap:6px; align-items:center; white-space:nowrap; font-size:12px; }
+.report-helper { margin:12px 0; }
+.report-helper [data-icon] { width:14px; height:14px; margin-right:5px; vertical-align:text-bottom; }
+.report-steps { padding-left:20px; margin:0 0 13px; color:var(--subtle); }
+.report-steps li + li { margin-top:6px; }
+.report-summary { margin-bottom:8px; }
+.approval-command { font:12px/1.5 ui-monospace,Consolas,monospace; width:100%; min-height:110px; resize:vertical; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; }
+@media (max-width: 800px) { .checkout-grid { grid-template-columns:minmax(0,1fr); gap:13px; } }

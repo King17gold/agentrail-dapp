@@ -30,5 +30,5 @@ const files = (await readdir(output, { recursive: true, withFileTypes: true }))
 const digest = createHash('sha256');
 for (const file of files) digest.update(await readFile(file));
 const worker = join(output, 'sw.js');
-await writeFile(worker, (await readFile(worker, 'utf8')).replace('shell-v1', 'shell-' + digest.digest('hex').slice(0, 16)));
+await writeFile(worker, (await readFile(worker, 'utf8')).replace(/shell-v\d+/, 'shell-' + digest.digest('hex').slice(0, 16)));
 console.log('Built mobile/www');

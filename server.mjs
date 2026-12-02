@@ -10,7 +10,7 @@ const staticFiles = new Map([
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json; charset=utf-8']],
   ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
   ...['apple-touch', 'icon-192', 'icon-512'].map(name => ['/icons/' + name + '.png', ['icons/' + name + '.png', 'image/png']]),
-  ...['app', 'evm', 'views', 'visuals', 'mobile', 'mobile-config'].map(name => ['/' + name + '.mjs', [name + '.mjs', 'text/javascript; charset=utf-8']])
+  ...['app', 'evm', 'views', 'visuals', 'mobile', 'mobile-config', 'checkout', 'pilot', 'live-pilot', 'keccak'].map(name => ['/' + name + '.mjs', [name + '.mjs', 'text/javascript; charset=utf-8']])
 ]);
 
 const server = createServer(async (request, response) => {
@@ -20,6 +20,7 @@ const server = createServer(async (request, response) => {
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Content-Security-Policy', [
     "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
+    "connect-src 'self' https://bsc-dataseed.bnbchain.org",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:"
   ].join('; '));

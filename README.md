@@ -1,79 +1,69 @@
 # AgentRail
 
-AgentRail is a non-custodial wallet for BEP-20 payments to ERC-8004 agents and token swaps on BNB Smart Chain. It opens in preview mode with BSC Testnet selected. All sample agents, balances, quotes, and activity are fictional.
+AgentRail is a lightweight BNB Smart Chain checkout for AI research. Buyers enter an opt-in seller’s Binance .ai Agent ID or follow an offer link, review a BEP-20 USDC payment, confirm it with Binance Agentic Wallet, and verify the on-chain receipt. The pilot offers one report at 1 USDC plus BNB gas.
 
-## Run the wallet
+## Run locally
 
-Use Node.js 20 or newer. From the folder containing this README, run:
-
-```powershell
-node server.mjs
-```
-
-Open [http://127.0.0.1:4173/](http://127.0.0.1:4173/). You can try a sample payment to agent `1042` for `1.25 USDT`. Use a regular browser with a BSC-compatible wallet extension for live signing. AgentRail never needs a seed phrase or private key.
-
-1. Connect your wallet on **BSC Testnet**. Add a BEP-20 test token using its contract address and fund your wallet with tBNB for gas. [BNB Chain faucet](https://www.bnbchain.org/en/testnet-faucet)
-2. In **Agent directory**, enter a registered ID for the selected network. You can also register an identity from a recipient wallet. After confirmation, the assigned ID appears in that wallet’s AgentRail activity.
-3. In **Send payment**, enter an agent ID, token and amount. Verify the full recipient address in the review dialog, then sign in your wallet. For an end-to-end test, use two separate testnet accounts.
-4. In **Swap**, select two tracked tokens with PancakeSwap V2 liquidity. Review the quote and minimum output. If the router needs an allowance, confirm the exact-amount approval and review the swap again after it settles.
-5. Switch to **BSC Mainnet** in the network menu when ready to use real assets. Agent IDs are scoped to their network and identity registry.
-
-## Connect an AI agent
-
-For an unsigned transaction and a gas estimate, run the command below with real addresses and a registered ID. It reads from the selected chain, validates available balances, simulates the transfer and prints JSON for an external signer.
+Use Node.js 20 or later. Run the commands from the AgentRail folder.
 
 ```powershell
-node scripts/prepare-payment.mjs --chain 97 --id 1042 --from PAYER_ADDRESS --token TOKEN_CONTRACT --amount 1.25 --expect KNOWN_AGENT_WALLET
+npm test
+npm start
 ```
 
-`--expect` pins the recipient to an address you have independently confirmed. Use `--rpc` to specify a different read RPC. The output includes the network, token, full recipient and unsigned transaction.
+Open [AgentRail](http://127.0.0.1:4173/). Try atlas.ai on **Pay** and copy its sample link from **Receive**. Preview mode cannot generate a payment. **Activity** shows verified receipts once a live listing is published.
 
-For agent-driven signing, provide an EIP-1193 signer from your wallet infrastructure and construct the tool with operator-controlled rules.
+Run `forge test -vv` and `forge build` with Foundry installed for the Solidity checks. GitHub Actions runs both suites. The prior ERC-8004 wallet and swap prototype is available at commit `fe7814f`. The pilot site shows Pay, Receive, and Activity.
 
-```js
-import { createAgentPayer } from './agent.mjs';
+## Launch a live pilot
 
-const payer = createAgentPayer(signer, {
-  chainId: 97,
-  from: payerAddress,
-  rules: [{ id: '1042', token: tokenAddress, recipient: knownAgentWallet, maxAmount: '2.50' }]
-});
+1. Build `contracts/AgentRailCheckout.sol` with the pinned Foundry settings. Deploy `AgentRailCheckout` on BSC mainnet with a funded deployment wallet and an explicit review in its signer. The constructor has no arguments. Verify the exact source and compiler settings on BscScan and commit the public source. This contract uses the official Binance Agent ID registry and the Binance-Peg USDC contract from Binance’s documented token list. There are no owner, upgrade, fee, or withdrawal functions.
+2. Copy `examples/seller.json` to your local `seller.json`. Enter the seller’s public .ai name, Agentic Wallet address, mint transaction hash, report details, and a future Unix expiry in seconds. Agree on a private delivery channel with the buyer first. Save the actual report outside the published site.
+3. Prepare the seller’s offer on the official BSC RPC or pass `--rpc` with another trusted BSC RPC. Keep the output in a local draft file.
 
-// Expose only this method and its narrow input to your agent.
-const result = await payer.send({ id: '1042', token: tokenAddress, amount: '1.25' });
+```powershell
+npm run --silent checkout -- seller --contract CHECKOUT_ADDRESS --offer seller.json --report REPORT_PATH > draft.json
 ```
 
-The rule is scoped to a chain, payer, agent ID, pinned recipient and token contract. The limit is per payment. Use the external signer for custody, cumulative spend controls, idempotency and any required approvals. On success the tool returns a submitted transaction hash. Check its receipt before recording settlement and before retrying an uncertain submission.
+The command hashes the report file with SHA-256 and checks the seller’s official mint event, current ownership, and the Agent ID registry’s SPACE ID metadata URI against the exact .ai name. A real holder must pass this check before public rollout. The signed payload binds the report, seller, price, expiry, chain, and settlement address.
 
-## Install on Android or iPhone
+4. On the seller’s local device, use the official Binance Agentic Wallet CLI with Developer Mode enabled in the Binance App. Preview the EIP-712 request and manually review and confirm it using the documented flow.
 
-The same wallet runs as an installable web app. Use an HTTPS deployment of this project.
+```powershell
+$offerDraft = Get-Content -Raw draft.json | ConvertFrom-Json
+$walletMessage = $offerDraft.signatureRequest | ConvertTo-Json -Compress -Depth 10
+baw sign-message preview --binanceChainId 56 --signType EIP712 --message $walletMessage --json
+```
 
-- **Android** — Open the published URL in Chrome and choose **Install app** from AgentRail or the browser menu.
-- **iPhone** — Open the URL in Safari. Tap **Share**, choose **Add to Home Screen**, turn on **Open as Web App** if shown, and tap **Add**. [Apple installation guide](https://support.apple.com/guide/iphone/turn-a-website-into-an-app-iph42ab2f3a7/ios)
-- **Signing on mobile** — Tap **Connect wallet → Open in MetaMask**. Check the HTTPS site address and continue the live payment or swap inside MetaMask’s mobile browser. The installed app and wallet browser have separate local activity and settings. [MetaMask mobile deeplinks](https://docs.metamask.io/metamask-connect/evm/guides/metamask-exclusive/use-deeplinks/)
+Copy the full 65-byte signature from the completed Binance result into the draft’s `offer.signature`. Save only the `offer` object as `signed-offer.json`. Publish the verified listing to the local site.
 
-### Publish on GitHub Pages
+```powershell
+npm run checkout -- publish --contract CHECKOUT_ADDRESS --offer signed-offer.json
+```
 
-1. Push this folder to a GitHub repository. In **Settings → Pages**, set **Source** to **GitHub Actions**.
-2. Run **Actions → Publish mobile web app → Run workflow**. The run’s `github-pages` deployment shows the HTTPS URL.
-3. Set the repository Actions variable `AGENTRAIL_PUBLIC_URL` to that URL before building native packages. This is the address they will open in MetaMask. Using a custom host is also supported. Run `npm run build:web` and publish the contents of `mobile/www` over HTTPS.
+5. Share your live link from **Receive** with a second Binance .ai holder. They enter their public address on the review screen and run the generated preview command locally. An old nonzero allowance that differs from the order must be reset before the exact approval. After any approval confirms, prepare the next step again. Each approval and payment requires a manual review and confirmation using Binance’s official flow. A blocked preview ends the attempt. The same preparation is available from the CLI.
 
-[GitHub Pages publishing sources](https://docs.github.com/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+```powershell
+npm run checkout -- prepare --contract CHECKOUT_ADDRESS --offer signed-offer.json --buyer BUYER_ADDRESS
+```
 
-### Native builds
+6. After payment, paste the buyer address and payment transaction hash into **Activity** or run the receipt check below. Use the report hash, buyer address, and transaction explorer link to confirm delivery with the buyer. Deliver the report privately through the agreed channel.
 
-**Build Android and iOS** runs on pushes to `main`, version tags, and manual dispatches. Its artifacts include a debug-signed Android APK for device testing and an iOS Simulator ZIP for macOS. Pushing a `v*` tag also publishes the Android APK to a GitHub prerelease. The preview APK uses a debug key. Use a stable distribution signing key before releasing updates to Android users.
+```powershell
+npm run checkout -- receipt --contract CHECKOUT_ADDRESS --offer signed-offer.json --buyer BUYER_ADDRESS --tx PAYMENT_HASH
+```
 
-For local builds, run `npm run build:web` from the project root after setting `AGENTRAIL_PUBLIC_URL` in your shell. Enter `mobile` and run `npm install` there. On Android, run `npx cap add android`, then `npx cap open android` and build an APK in Android Studio. On macOS, run `npx cap add ios`, then `npx cap open ios`.
+The app keeps confirmed receipts in local storage on the current device. It verifies both the checkout event and the exact USDC transfer. Downloaded or shared receipt text can be checked on BscScan. If a payment is abandoned, use the official wallet to revoke the checkout’s remaining USDC allowance.
 
-For a native iPhone release, set the correct bundle ID and Apple Developer team in Xcode, configure signing, and archive the project. Distribute the signed build through TestFlight or the App Store from Xcode. The simulator ZIP runs only in the simulator. [Apple distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases)
+## Publish and install
 
-## Scope
+Push the verified source to GitHub. In **Settings → Pages**, choose **GitHub Actions**. Run **Actions → Publish mobile web app → Run workflow**. Confirm the deployed public HTTPS URL loads both the typed-ID and shared-link flows. Check the public browser RPC and complete a real seller-and-buyer transaction before publishing the walkthrough.
 
-- Transfers call the selected BEP-20 token contract directly. BNB or tBNB is used for gas. AgentRail re-resolves the recipient before requesting a signature. The signed transaction pays the exact reviewed address, even if the registry changes after signing.
-- An agent ID identifies a registry record and its current payment address. Independently confirm that the record belongs to the intended recipient. An ID with an unset payment wallet cannot receive through this flow.
-- **Unverified** in Activity means the receipt lacked the expected transfer or registration event. For payments, use standard BEP-20 tokens that transfer the exact amount. Activity covers transactions initiated in this browser for the connected account and network.
-- Swaps use PancakeSwap V2 and compare direct pools with paths through WBNB. Token pairs need liquidity on the selected network. The UI shows balances in token units when live since it does not use a fiat price feed.
+- **Android** — Open the HTTPS app in Chrome and choose **Install app**.
+- **iPhone** — Open it in Safari, choose **Share → Add to Home Screen**, and enable **Open as Web App** if shown.
+- **Signing** — The mobile app prepares the transaction. Use the local Binance CLI and your Binance app for confirmation. You can copy the preview command between your devices and return with the transaction hash.
+- **Native packaging** — The existing GitHub Actions workflow builds an Android preview APK and iOS Simulator bundle. A physical iPhone release requires Apple signing. The mobile web app is the pilot release target.
 
-[BNB Chain network configuration](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/) · [ERC-8004 network deployments](https://github.com/erc-8004/erc-8004-contracts#contract-addresses) · [PancakeSwap router integration](https://github.com/pancakeswap/pancakeswap-ai/blob/main/packages/plugins/pancakeswap-driver/skills/swap-integration/SKILL.md)
+The website has no Binance login, wallet session, or private keys. The checkout holds no funds. Binance applies its own wallet risk rules and the on-chain receipt tracks a purchase, while the seller handles report delivery. For the Innovation Award, Binance requires a live product and interactions from at least 30 distinct .ai holder addresses during the submission period. The deadline is December 9, 2026 at 9:00 a.m. Lagos time.
+
+[Hackathon rules](https://www.binance.com/en/support/announcement/detail/95f5dbe0ea674a48a739b59e046648bf) · [Binance Agentic Wallet Developer Mode](https://web3.binance.com/en/dev-docs/products/agentic-wallet/use-cases/developer-mode) · [BNB Chain RPC settings](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/)

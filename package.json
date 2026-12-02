@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node server.mjs",
     "build:web": "node scripts/build-web.mjs",
-    "agent": "node scripts/prepare-payment.mjs"
+    "checkout": "node scripts/report-checkout.mjs",
+    "test": "node --test test/*.test.mjs"
   }
 }

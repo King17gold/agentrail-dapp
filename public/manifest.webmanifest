@@ -2,7 +2,7 @@
   "id": "./",
   "name": "AgentRail",
   "short_name": "AgentRail",
-  "description": "A BEP-20 wallet for ERC-8004 agent payments and swaps on BNB Smart Chain.",
+  "description": "Buy AI research with .ai Agent IDs and BEP-20 USDC on BNB Smart Chain.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

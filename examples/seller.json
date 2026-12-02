@@ -1,0 +1,9 @@
+{
+  "agentId": "yourname.ai",
+  "payee": "PUBLIC_SELLER_AGENTIC_WALLET_ADDRESS",
+  "mintTx": "PUBLIC_BINANCE_AGENT_ID_CLAIM_TRANSACTION_HASH",
+  "title": "BNB Chain Agent Payments Brief",
+  "summary": "Practical research on verifying an Agent ID, approving a BEP-20 payment, and checking the resulting receipt.",
+  "delivery": "Agree on a private delivery channel with the seller before paying. Share the verified receipt in that channel.",
+  "expiresAt": "1796803200"
+}

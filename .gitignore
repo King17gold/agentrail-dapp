@@ -12,3 +12,7 @@ mobile/ios/
 *.ipa
 *.apk
 .DS_Store
+out/
+cache/
+broadcast/
+public/live-pilot.mjs.tmp

@@ -1,9 +1,9 @@
 const SCOPE = new URL(self.registration.scope);
 const CACHE_PREFIX = 'agentrail-' + SCOPE.href + '-';
-const CACHE = CACHE_PREFIX + 'shell-v1';
+const CACHE = CACHE_PREFIX + 'shell-v2';
 const SHELL = new Set([
   '', 'index.html', 'app.mjs', 'evm.mjs', 'views.mjs', 'visuals.mjs', 'mobile.mjs',
-  'mobile-config.mjs', 'styles.css', 'manifest.webmanifest', 'icons/icon-192.png',
+  'mobile-config.mjs', 'checkout.mjs', 'pilot.mjs', 'live-pilot.mjs', 'keccak.mjs', 'styles.css', 'manifest.webmanifest', 'icons/icon-192.png',
   'icons/icon-512.png', 'icons/apple-touch.png'
 ].map(path => new URL(path, SCOPE).href));
 

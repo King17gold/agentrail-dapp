@@ -1,638 +1,263 @@
-
+import { address, formatUnits, rpcProvider } from './evm.mjs';
 import {
-  ABI, NETWORKS, address, agentId, allowance, approval, assertChain, formatUnits, gasBalance,
-  prepareAgentPayment, quoteSwap, receiptAgentId, receiptConfirmsPayment, resolveAgent,
-  simulate, swapTransaction, tokenBalance, tokenMetadata, units
-} from './evm.mjs';
+  CHAIN, USDC, checkoutLink, inputAgentName, normalizeAgentName, prepareCheckout, verifyReportReceipt
+} from './checkout.mjs';
+import { pilot, sampleOffer } from './pilot.mjs';
+import { initWebInstall, onAppleMobile } from './mobile.mjs';
 import { drawNetwork, paintIcons } from './visuals.mjs';
-import { initWebInstall, metaMaskLink, nativePlatform, onAppleMobile, walletBrowserTarget } from './mobile.mjs';
-import {
-  PAGE, SAMPLE_ACTIVITY, SAMPLE_AGENTS, SAMPLE_TOKENS, activity, agentsPage, assets,
-  balanceText, heading, hero, html, icon, payment, settingsPage, shortAddress, swapPage, tokenIcon, txLink
-} from './views.mjs';
+import { html, icon, tokenIcon } from './views.mjs';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const dialog = $('#dialog');
-const promptInstall = initWebInstall($('[data-action="install"]'));
-const storeKey = key => 'agentrail-v1-' + key;
-function stored(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(storeKey(key))) ?? fallback; }
-  catch { return fallback; }
-}
-function save(key, value) {
-  try { localStorage.setItem(storeKey(key), JSON.stringify(value)); }
-  catch { /* Keep the session usable if storage is unavailable. */ }
+const install = initWebInstall($('[data-action="install"]'));
+const storageKey = 'agentrail-report-receipts-v1';
+const live = Boolean(pilot.checkout && pilot.offers.length);
+const offers = live ? pilot.offers : [sampleOffer];
+const provider = rpcProvider(CHAIN.rpc);
+const pages = { pay: 'Pay', receive: 'Receive', activity: 'Activity' };
+const amountLabel = offer => formatUnits(offer.amount, USDC.decimals) + ' USDC';
+const lookup = name => offers.find(offer => offer.agentId === name);
+const docs = 'https://web3.binance.com/en/dev-docs/products/agentic-wallet/use-cases/developer-mode';
+let page = 'pay';
+let selected;
+let records = readRecords();
+
+function readRecords() {
+  try {
+    const items = JSON.parse(localStorage.getItem(storageKey) || '[]');
+    return Array.isArray(items) ? items.filter(row => row.checkout === pilot.checkout &&
+      typeof row.hash === 'string' && /^0x[0-9a-f]{64}$/.test(row.hash)) : [];
+  } catch { return []; }
 }
 
-const state = {
-  page: 'overview', networkId: 97, provider: null, account: null, version: 0, gas: null, balances: {},
-  custom: stored('tokens', {}), records: stored('activity', []), writing: false,
-  pay: { id: '', token: '', amount: '' }, swap: { from: '', to: '', amount: '', slippage: 50 }
-};
-const providers = new Map();
-let walletEvents;
-let confirm;
-let receiptsRunning = false;
-let choosingWallet = false;
-const net = () => NETWORKS[state.networkId];
-const req = (provider, method, params = []) => provider.request({ method, params });
-const activeRows = () => state.records.filter(row => row.chain === state.networkId && row.account === state.account);
-const tokenList = () => state.account ? [...net().tokens, ...(state.custom[state.networkId] ?? [])].map(token => ({
-  ...token, key: token.address.toLowerCase(), balance: state.balances[token.address.toLowerCase()]
-})) : SAMPLE_TOKENS;
+function notify(message) {
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.textContent = message;
+  $('#notices').append(toast);
+  window.setTimeout(() => toast.remove(), 4600);
+}
+
+function modal(title, body) {
+  dialog.innerHTML = '<header class="dialog-head"><h2 id="dialog-title">' + html(title) +
+    '</h2><button class="icon-button" type="button" data-action="close" aria-label="Close">' + icon('close') +
+    '</button></header><div class="dialog-body">' + body + '</div>';
+  paintIcons(dialog);
+  if (!dialog.open) dialog.showModal();
+}
+
+const textField = (label, name, placeholder, max, value = '') =>
+  '<div><div class="label-row"><label for="' + name + '">' + label + '</label></div>' +
+  '<div class="control"><input id="' + name + '" name="' + name + '" maxlength="' + max + '" value="' +
+  html(value) + '" placeholder="' + placeholder + '" spellcheck="false" autocapitalize="none" autocomplete="off" required></div></div>';
+const primary = (label, glyph) => '<button type="submit" class="button primary full">' + html(label) + icon(glyph) + '</button>';
+const errorSlot = '<p class="form-error" role="alert"></p>';
+const meta = rows => '<dl class="metadata">' + rows.map(([label, value]) =>
+  '<div><dt>' + html(label) + '</dt><dd class="break">' + html(value) + '</dd></div>').join('') + '</dl>';
+const chainLink = tx => CHAIN.explorer + '/tx/' + tx;
+
+function panel(title, subtitle, body, glyph = 'wallet') {
+  return '<section class="panel pay"><header class="pay-title"><div><h2>' + html(title) + '</h2><p>' +
+    html(subtitle) + '</p></div><span class="feature-icon" data-icon="' + glyph + '"></span></header>' + body + '</section>';
+}
+
+function hero() {
+  return '<section class="panel hero report-hero"><canvas class="hero-art" aria-hidden="true"></canvas>' +
+    '<div class="hero-label">' + icon('shield') + 'BNB Smart Chain</div>' +
+    '<div class="hero-value">Pay by Agent ID</div>' +
+    '<p class="hero-detail">Buy research from an AI agent with BEP-20 USDC.</p>' +
+    '<div class="hero-actions"><a class="button primary" href="#pay">' + icon('send') + 'Pay an agent</a>' +
+    '<a class="button" href="#receive">' + icon('link') + 'Share a payment link</a></div></section>';
+}
+
+function featured(offer) {
+  const url = checkoutLink(offer.agentId, location.href);
+  return '<section class="panel"><header class="panel-head"><div><h2>Available report</h2></div></header>' +
+    '<div class="report-card"><span class="activity-mark agents" data-icon="activity"></span><div class="report-desc">' +
+    '<h3>' + html(offer.title) + '</h3><p>' + html(offer.agentId) + ' · ' + html(offer.summary) + '</p></div>' +
+    '<div class="report-price">' + tokenIcon('USDC', true) + '<b>' + html(amountLabel(offer)) + '</b></div>' +
+    '<a class="button small" href="' + html(url.hash) + '">View offer ' + icon('arrow') + '</a></div></section>';
+}
+
+function findPanel() {
+  return panel('Find a payment offer', 'Enter a seller’s .ai ID or paste an AgentRail link.',
+    '<form class="form" id="find" novalidate>' + textField('Agent ID or payment link', 'query', 'atlas.ai', 2048) +
+    errorSlot + primary('Review offer', 'arrow') + '</form>' +
+    '<div class="report-helper">' + icon('shield') + 'Only sellers who publish an offer appear here.</div>', 'send');
+}
+
+function offerPanel(offer) {
+  const expires = !offer.demo ? new Date(Number(offer.expiresAt) * 1000).toLocaleString() : 'Sample listing';
+  const body = '<p class="report-summary">' + html(offer.summary) + '</p>' + meta([
+    ['Agent ID', offer.agentId], ['Amount', amountLabel(offer)], ['Network', 'BNB Smart Chain'],
+    ...(!offer.demo ? [['Recipient', offer.payee]] : []), ['Expiry', expires]
+  ]) + '<p class="report-helper">' + html(offer.delivery) + '</p>' +
+    (offer.demo ? '<div class="callout">This sample shows the review flow. Live payments open after the pilot deployment and seller verification.</div>' :
+    '<form class="form" id="prepare" novalidate>' + textField('Buyer’s public Agentic Wallet address', 'buyer', '0x…', 42) +
+    errorSlot + primary('Prepare Binance Wallet preview', 'arrow') + '</form><p class="report-helper">Run the preview on your local Binance Agentic Wallet CLI. Review and confirm each transaction there.</p>');
+  return panel(offer.title, 'Report payment', body, 'send');
+}
+
+function renderPay() {
+  if (selected) {
+    const offer = lookup(selected);
+    if (offer) return '<div class="checkout-grid"><div class="stack">' + offerPanel(offer) +
+      (!offer.demo ? receiptPanel(offer) : '') + '</div>' + panel('Payment steps', 'Your on-chain receipt confirms the report purchase.',
+      '<ol class="report-steps"><li>Review the offer and the seller’s Agent ID.</li><li>Preview and confirm in Binance Agentic Wallet.</li><li>Verify the transaction hash to get your receipt.</li></ol>' +
+      '<a class="link-button" href="#pay">Find another offer ' + icon('arrow') + '</a>', 'shield') + '</div>';
+    return '<div class="checkout-grid">' + findPanel() + panel('Offer unavailable', 'Only sellers with a published report can receive payments here.',
+      '<p class="callout">Check the exact .ai ID or ask the seller for their current payment link.</p>', 'search') + '</div>';
+  }
+  return '<div class="checkout-grid"><div class="stack">' + hero() + featured(offers[0]) + '</div><div class="stack">' +
+    findPanel() + panel('Track a payment', 'Turn a Binance Wallet transaction hash into a verified report receipt.',
+    '<a class="button" href="#activity">Open activity ' + icon('arrow') + '</a>', 'activity') + '</div></div>';
+}
+
+function renderReceive() {
+  const offer = offers[0];
+  const link = checkoutLink(offer.agentId, location.href).href;
+  $('#share-target').dataset.copy = link;
+  return '<div class="checkout-grid"><div class="stack">' + panel('Your report link',
+     live ? 'Share the published offer with buyers.' : 'Try sharing the sample checkout before the pilot opens.',
+     meta([['Agent ID', offer.agentId], ['Report', offer.title], ['Price', amountLabel(offer)]]) +
+     '<p class="report-helper code">' + html(link) + '</p>' +
+     '<button class="button primary" type="button" data-action="share">' + icon('copy') + 'Copy ' +
+     (live ? 'payment' : 'sample') + ' link</button>', 'link') + '</div>' +
+     panel('Publish a report', 'The pilot uses your existing Binance .ai ID.',
+       '<ol class="report-steps"><li>Confirm your .ai name and public mint receipt.</li><li>Sign the report offer in Binance Agentic Wallet.</li><li>Share the published checkout and agree on delivery.</li></ol>' +
+       '<a class="link-button" href="' + docs + '" target="_blank" rel="noopener noreferrer">Binance Wallet setup ' + icon('external') + '</a>', 'agents') + '</div>';
+}
+
+function receiptPanel(offer) {
+  return panel('Verify payment', 'Paste the confirmed checkout transaction hash from Binance Agentic Wallet.',
+    '<form id="verify" class="form" novalidate>' +
+    (!offer ? textField('Seller’s .ai Agent ID', 'seller', 'atlas.ai', 66) : '') +
+    textField('Buyer’s public wallet address', 'buyer', '0x…', 42) + textField('Transaction hash', 'transaction', '0x…', 66) +
+    errorSlot + primary('Verify receipt', 'check') + '</form>', 'shield');
+}
+
+function renderActivity() {
+  const list = records.length ? records.map(row => '<div class="activity-row"><span class="activity-mark" data-icon="check"></span><div class="activity-label">' +
+    '<strong>' + html(row.title) + '</strong><small>' + html(row.agentId) + ' · BNB Smart Chain</small></div>' +
+    '<div class="activity-value">' + html(amountLabel(row)) + '<small>Paid</small></div><a class="icon-button" href="' + chainLink(row.hash) +
+    '" target="_blank" rel="noopener noreferrer" aria-label="View on BscScan">' + icon('external') + '</a>' +
+    '<button class="icon-button" type="button" data-receipt="' + row.hash + '" aria-label="Copy receipt">' + icon('copy') + '</button></div>').join('') :
+    '<p class="empty">Verified payments will appear here.</p>';
+  return '<div class="checkout-grid">' + panel('Payment history', 'Receipts saved on this device.', list, 'activity') +
+    (live ? receiptPanel() : panel('Receipt verification', 'Available when the live pilot opens.',
+      '<p class="callout">AgentRail checks the checkout event and the exact USDC transfer before marking an offer paid.</p>', 'shield')) + '</div>';
+}
 
 function render() {
-  const network = net();
-  const preview = !state.account;
-  const tokens = tokenList();
-  const rows = preview ? SAMPLE_ACTIVITY : activeRows();
-  $('#network-name').textContent = network.label;
-  $('#side-network').textContent = network.id === 97 ? 'Testnet' : 'Mainnet';
-  $('#wallet-label').textContent = preview ? 'Connect wallet' : shortAddress(state.account);
-  $('#current-page').textContent = PAGE[state.page][0];
+  const subtitle = { pay: 'Review a report offer from a Binance .ai Agent ID.', receive: 'Share an offer with your buyers.', activity: 'Verify and share BNB Smart Chain receipts.' };
+  $('#current-page').textContent = pages[page];
   for (const link of document.querySelectorAll('[data-page]')) {
-    if (link.dataset.page === state.page) link.setAttribute('aria-current', 'page');
+    if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  const pages = {
-    overview: () => '<div class="dashboard"><div class="stack overview-left">' + hero(state, tokens, network) + assets(tokens, preview) +
-      '</div><div class="stack overview-right">' + payment(tokens, state.pay, preview) + activity(rows.slice(0, 3), network, true, preview) + '</div></div>',
-    send: () => '<div class="section-grid">' + payment(tokens, state.pay, preview) + assets(tokens, preview, true) + '</div>',
-    swap: () => swapPage(tokens, state.swap, preview, network),
-    agents: () => agentsPage(state, preview, rows.filter(row => row.kind === 'agents' && row.id)),
-    activity: () => activity(rows, network, false, preview),
-    settings: () => settingsPage(state, network, tokens)
-  };
-  main.innerHTML = heading(state.page, preview) + pages[state.page]();
+  main.innerHTML = '<header class="heading"><div><h1>' + pages[page] + '</h1><p>' + subtitle[page] +
+    '</p></div><span class="mode-tag"><i></i>' + (live ? 'Mainnet pilot' : 'Preview mode') + '</span></header>' +
+    ({ pay: renderPay, receive: renderReceive, activity: renderActivity }[page])();
   paintIcons();
   drawNetwork($('.hero-art'));
 }
 
 function navigate() {
-  const page = location.hash.slice(1);
-  state.page = Object.hasOwn(PAGE, page) ? page : 'overview';
+  const [tab, name] = location.hash.slice(1).split('/');
+  page = Object.hasOwn(pages, tab) ? tab : 'pay';
+  selected = undefined;
+  if (page === 'pay' && name) {
+    try { selected = normalizeAgentName(name); } catch { notify('Enter a valid .ai Agent ID.'); }
+  }
   document.body.classList.remove('menu-open');
   $('[data-action="menu"]').setAttribute('aria-expanded', 'false');
+  if (dialog.open) dialog.close();
   render();
   window.scrollTo(0, 0);
 }
 
-function goTo(page) {
-  if (location.hash === '#' + page) render();
-  else location.hash = page;
-}
-
-function toast(message) {
-  const node = document.createElement('div');
-  node.className = 'toast';
-  node.textContent = message;
-  $('#notices').append(node);
-  window.setTimeout(() => node.remove(), 4600);
-}
-
-function errorMessage(error) {
-  if (error?.code === 4001 || error?.code === 'ACTION_REJECTED') return 'The wallet request was declined.';
-  if (error?.code === -32002) return 'A wallet request is already open. Check your browser wallet.';
-  return String(error?.message || error || 'Something went wrong.').slice(0, 300);
-}
-
-function modal(title, body, action) {
-  confirm = action;
-  dialog.innerHTML = '<header class="dialog-head"><h2 id="dialog-title">' + html(title) +
-    '</h2><button class="icon-button" type="button" data-action="close" aria-label="Close">' + icon('close') +
-    '</button></header><div class="dialog-body">' + body + '<div class="form-error" id="dialog-error" role="alert"></div></div>';
-  paintIcons(dialog);
-  if (!dialog.open) dialog.showModal();
-}
-
-const okay = (label, action = 'confirm', symbol = 'arrow') =>
-  '<button class="button primary full" type="button" data-action="' + action + '">' + html(label) + ' ' + icon(symbol) + '</button>';
-
-function closeModal() {
-  if (dialog.open) dialog.close();
-  confirm = null;
-}
-
-function metadata(rows) {
-  return '<dl class="metadata">' + rows.map(([label, value]) =>
-    '<div><dt>' + html(label) + '</dt><dd>' + value + '</dd></div>').join('') + '</dl>';
-}
-
-function selectedContext() {
-  if (!state.provider || !state.account) throw new Error('Connect a browser wallet first.');
-  return { provider: state.provider, account: state.account, network: net(), version: state.version };
-}
-
-async function assertContext(context) {
-  const { provider, network, account, version } = context;
-  if (version !== state.version || provider !== state.provider || account !== state.account) {
-    throw new Error('The wallet or network changed. Review this action again.');
-  }
-  await assertChain(provider, network);
-  const accounts = await req(provider, 'eth_accounts');
-  if (!accounts?.some(value => value.toLowerCase() === account) || version !== state.version) {
-    throw new Error('The connected account changed. Review this action again.');
-  }
-}
-
-async function refreshBalances() {
-  if (!state.account) return;
-  const context = selectedContext();
-  try {
-    await assertContext(context);
-    const values = tokenList();
-    const results = await Promise.allSettled([
-      gasBalance(context.provider, context.account),
-      ...values.map(token => tokenBalance(context.provider, token.address, context.account))
-    ]);
-    if (context.version !== state.version) return;
-    state.gas = results[0].status === 'fulfilled' ? results[0].value : null;
-    state.balances = Object.fromEntries(values.map((token, i) => [token.key,
-      results[i + 1].status === 'fulfilled' ? results[i + 1].value : undefined]));
-    if (state.page !== 'agents' && !$('#main form button[type=submit]:disabled')) render();
-  } catch { /* A context change invalidates the in-flight reads. */ }
-}
-
-async function checkReceipts() {
-  if (!state.account || receiptsRunning) return;
-  const context = selectedContext();
-  const pending = activeRows().filter(record => record.status === 'Pending');
-  if (!pending.length) return;
-  receiptsRunning = true;
-  let changed = false;
-  try {
-    await assertContext(context);
-    for (const record of pending) {
-      if (context.version !== state.version) break;
-      const receipt = await req(context.provider, 'eth_getTransactionReceipt', [record.hash]).catch(() => null);
-      if (!receipt || context.version !== state.version) continue;
-      record.status = Number(receipt.status) === 1 ? 'Confirmed' : 'Failed';
-      if (record.kind === 'send' && record.status === 'Confirmed' && !receiptConfirmsPayment(receipt, record)) {
-        record.status = 'Unverified';
-      }
-      if (record.kind === 'agents' && record.status === 'Confirmed') {
-        record.id = receiptAgentId(receipt, context.network, context.account);
-        record.status = record.id == null ? 'Unverified' : 'Confirmed';
-        if (record.id != null) {
-          record.title = 'Registered agent #' + record.id;
-          toast('Agent #' + record.id + ' registered on ' + context.network.label + '.');
-        }
-      }
-      changed = true;
-    }
-    if (changed) {
-      save('activity', state.records);
-      if (state.page === 'agents') render();
-      await refreshBalances();
-    }
-  } catch { /* Keep pending entries available for the next receipt check. */ }
-  finally { receiptsRunning = false; }
-}
-
-function invalidateContext() {
-  state.version++;
-  state.gas = null;
-  state.balances = {};
-  closeModal();
-  render();
-  void refreshBalances();
-  void checkReceipts();
-}
-
-async function switchChain(provider, network) {
-  if (Number(await req(provider, 'eth_chainId')) === network.id) return;
-  try {
-    await req(provider, 'wallet_switchEthereumChain', [{ chainId: network.hex }]);
-  } catch (error) {
-    if (error.code !== 4902 && error.data?.originalError?.code !== 4902) throw error;
-    await req(provider, 'wallet_addEthereumChain', [{
-      chainId: network.hex, chainName: network.chainName,
-      nativeCurrency: { name: network.gasSymbol, symbol: network.gasSymbol, decimals: 18 },
-      rpcUrls: [network.rpc], blockExplorerUrls: [network.explorer]
-    }]);
-    if (Number(await req(provider, 'eth_chainId')) !== network.id) {
-      await req(provider, 'wallet_switchEthereumChain', [{ chainId: network.hex }]);
-    }
-  }
-  await assertChain(provider, network);
-}
-
-function disconnect() {
-  if (walletEvents) {
-    const { provider, accounts, chain, closed } = walletEvents;
-    provider.removeListener?.('accountsChanged', accounts);
-    provider.removeListener?.('chainChanged', chain);
-    provider.removeListener?.('disconnect', closed);
-    walletEvents = null;
-  }
-  state.provider = null;
-  state.account = null;
-  state.pay = { id: '', token: '', amount: '' };
-  state.swap = { from: '', to: '', amount: '', slippage: 50 };
-  invalidateContext();
-}
-
-async function connectWallet(key) {
-  if (state.writing) throw new Error('Finish the current wallet request first.');
-  const provider = providers.get(key)?.provider;
-  if (!provider) throw new Error('No compatible wallet was found.');
-  const accounts = await req(provider, 'eth_requestAccounts');
-  if (!accounts?.length) throw new Error('Select an account in the wallet.');
-  const account = address(accounts[0]);
-  await switchChain(provider, net());
-  const currentAccounts = await req(provider, 'eth_accounts');
-  if (!currentAccounts?.some(value => value.toLowerCase() === account)) throw new Error('The wallet account changed. Connect again.');
-  state.provider = provider;
-  state.account = account;
-  state.pay = { id: '', token: '', amount: '' };
-  state.swap = { from: '', to: '', amount: '', slippage: 50 };
-  const onAccounts = list => {
-    if (state.provider !== provider) return;
-    if (!list?.length) return disconnect();
-    state.account = address(list[0]);
-    state.pay = { id: '', token: '', amount: '' };
-    invalidateContext();
+function showPrepared(prepared) {
+  const { step, preview } = prepared;
+  const heading = { reset: 'Reset prior USDC allowance', approve: 'Approve exact USDC amount', pay: 'Confirm report payment' };
+  const next = {
+    reset: 'After the zero allowance confirms, prepare the checkout again to get the exact approval preview.',
+    approve: 'After the approval confirms, prepare the checkout again to get the payment preview.',
+    pay: 'After payment confirms, return with the transaction hash to verify the receipt.'
   };
-  const onChain = value => {
-    if (state.provider !== provider) return;
-    const chain = Number(value);
-    if (NETWORKS[chain]) state.networkId = chain;
-    else toast('Switch your wallet to a BNB Smart Chain network.');
-    state.pay = { id: '', token: '', amount: '' };
-    state.swap = { from: '', to: '', amount: '', slippage: 50 };
-    invalidateContext();
-  };
-  const onDisconnect = () => { if (state.provider === provider) disconnect(); };
-  provider.on?.('accountsChanged', onAccounts);
-  provider.on?.('chainChanged', onChain);
-  provider.on?.('disconnect', onDisconnect);
-  walletEvents = { provider, accounts: onAccounts, chain: onChain, closed: onDisconnect };
-  invalidateContext();
-  toast('Wallet connected to ' + net().label + '.');
+  modal(heading[step], meta([['Buyer', prepared.payer], ['Seller', prepared.payee], ['Report total', amountLabel(prepared)],
+    ['Estimated gas for this step', formatUnits(prepared.estimatedFeeWei, 18) + ' BNB']]) +
+    '<p>Run this preview in your official local Binance Agentic Wallet CLI. Review its result and confirm that step there.</p>' +
+    '<textarea id="preview-command" class="approval-command" readonly aria-label="Binance preview command">' + html(preview.join(' ')) + '</textarea>' +
+    '<button class="button primary" type="button" data-action="copy-command">' + icon('copy') + 'Copy preview command</button>' +
+    '<p class="callout">' + html(next[step]) + '</p><a class="link-button" href="' + docs + '" target="_blank" rel="noopener noreferrer">Binance CLI instructions ' + icon('external') + '</a>');
 }
 
-function connectDialog() {
-  if (state.account) {
-    modal('Connected wallet', metadata([['Network', net().label], ['Address', '<span class="code">' + html(state.account) + '</span>']]) +
-      '<div class="dialog-actions"><button class="button" data-copy="' + state.account + '">' + icon('copy') + 'Copy address</button>' +
-      '<button class="button" data-action="disconnect">Disconnect</button></div>');
-    return;
-  }
-  const injected = window.ethereum ?? window.trustwallet?.ethereum;
-  if (!providers.size && injected?.request) providers.set('injected', { name: 'Browser wallet', provider: injected });
-  if (!providers.size) {
-    const site = walletBrowserTarget();
-    const onPhone = nativePlatform() || onAppleMobile() || /Android/i.test(navigator.userAgent);
-    if (site && onPhone) {
-      modal('Connect wallet', '<p class="callout">Open AgentRail in MetaMask’s mobile browser to connect and sign.</p>' +
-        '<a class="button primary full" href="' + html(metaMaskLink(site)) + '">' + icon('wallet') + 'Open in MetaMask ' + icon('external') + '</a>' +
-        '<p class="wallet-origin">' + html(site.href) + '</p>');
-    } else {
-      const guidance = onPhone ? 'Open a published HTTPS copy of AgentRail in your mobile wallet’s browser to sign.' :
-        'Open AgentRail in a browser with a BNB-compatible wallet extension, such as MetaMask or Rabby.';
-      modal('Connect wallet', '<p class="callout">' + guidance + ' You can explore the wallet in preview mode here.</p>');
-    }
-    return;
-  }
-  modal('Connect wallet', '<div class="dialog-choices">' + [...providers].map(([key, entry]) =>
-    '<button class="choice" type="button" data-wallet="' + html(key) + '"><span class="inline">' + icon('wallet') + html(entry.name) +
-    '</span>' + icon('chevron-right') + '</button>').join('') + '</div>');
-}
-
-function networkDialog() {
-  modal('Choose network', '<div class="dialog-choices">' + [NETWORKS[97], NETWORKS[56]].map(network =>
-    '<button class="choice" type="button" data-network="' + network.id + '"><span class="inline"><span class="chain-mark" data-icon="bnb"></span>' +
-    '<span><strong>' + network.label + '</strong><br><small>' + (network.id === 97 ? 'Test tokens' : 'Real funds') +
-    '</small></span></span>' + icon(network.id === state.networkId ? 'check' : 'chevron-right') + '</button>').join('') + '</div>');
-}
-
-async function selectNetwork(id) {
-  if (state.writing) throw new Error('Finish the current wallet request first.');
-  const network = NETWORKS[id];
-  if (!network) return;
-  if (state.provider) await switchChain(state.provider, network);
-  if (state.networkId === id) { closeModal(); return; }
-  state.networkId = id;
-  state.pay = { id: '', token: '', amount: '' };
-  state.swap = { from: '', to: '', amount: '', slippage: 50 };
-  invalidateContext();
-}
-
-async function broadcast(context, transaction, data) {
-  await assertContext(context);
-  const hash = await req(context.provider, 'eth_sendTransaction', [{ ...transaction, chainId: context.network.hex }]);
-  if (!/^0x[\da-f]{64}$/i.test(hash)) throw new Error('The wallet returned an invalid transaction hash. Check your wallet before retrying.');
-  const record = { ...data, hash, chain: context.network.id, account: context.account, time: Date.now(), status: 'Pending' };
-  state.records.unshift(record);
-  save('activity', state.records);
-  return record;
-}
-
-function submitted(record, network) {
-  modal('Transaction submitted', metadata([['Network', network.label], ['Transaction', txLink(network, record.hash)]]) +
-    '<p class="callout">The transaction is pending. Track its confirmation in Activity.</p>' + okay('View activity', 'view-activity'));
-  if (state.page === 'overview' || state.page === 'activity') render();
-  void checkReceipts();
-}
-
-function previewAgent(id) {
-  const found = SAMPLE_AGENTS.find(agent => agent.id === id);
-  if (!found) throw new Error('Try sample ID 1042, 2187 or 3410, or connect to look up a live agent.');
-  return found;
-}
-
-async function reviewPayment() {
-  const id = agentId(state.pay.id);
-  const token = tokenList().find(entry => entry.key === state.pay.token) || tokenList()[0];
-  if (!token) throw new Error('Add the BEP-20 token you want to send.');
-  const amount = state.pay.amount;
-  const value = units(amount, token.decimals);
-  if (!state.account) {
-    const sample = previewAgent(id);
-    if (value > units(token.amount, token.decimals)) throw new Error('This exceeds the sample balance.');
-    modal('Review payment', metadata([
-      ['Agent', html(sample.name + ' · #' + id)], ['Amount', html(formatUnits(value, token.decimals) + ' ' + token.symbol)],
-      ['Sample address', '<span class="code">' + sample.recipient + '</span>']
-    ]) + '<p class="callout">This is a sample payment. Connect your wallet to resolve a live agent and sign.</p>' + okay('Connect wallet', 'connect', 'wallet'));
-    return;
-  }
-  const context = selectedContext();
-  const network = context.network;
-  const details = { id, token: token.address, amount, from: context.account };
-  const draft = await prepareAgentPayment(context.provider, network, details);
-  await assertContext(context);
-  const display = formatUnits(draft.value, draft.details.decimals) + ' ' + draft.details.symbol;
-  modal('Review payment', metadata([
-    ['Agent ID', '#' + id], ['Network', network.label],
-    ['Recipient', '<span class="code">' + html(draft.recipient) + '</span>'],
-    ['Amount', html(display)], ['Token contract', txLink(network, draft.details.address, 'address')],
-    ['Estimated gas', html(formatUnits(draft.estimatedFee, 18, 10) + ' ' + network.gasSymbol)]
-  ]) + okay('Sign payment', 'confirm', 'wallet'), async () => {
-    await assertContext(context);
-    const fresh = await prepareAgentPayment(context.provider, network, { ...details, expectedRecipient: draft.recipient });
-    if (fresh.value !== draft.value || fresh.details.decimals !== draft.details.decimals) throw new Error('Token precision changed. Review the payment again.');
-    const record = await broadcast(context, fresh.transaction, {
-      kind: 'send', title: 'Paid agent #' + id, subtitle: shortAddress(fresh.recipient),
-      amount: '−' + display, recipient: fresh.recipient, token: fresh.details.address, value: fresh.value.toString()
-    });
-    state.pay.amount = '';
-    submitted(record, network);
-  });
-}
-
-async function reviewSwap() {
-  const tokens = tokenList();
-  const source = tokens.find(token => token.key === state.swap.from);
-  const target = tokens.find(token => token.key === state.swap.to);
-  if (!source || !target || source.key === target.key) throw new Error('Choose two different BEP-20 tokens.');
-  const value = units(state.swap.amount, source.decimals);
-  const slippage = state.swap.slippage;
-  if (!state.account) {
-    if (value > units(source.amount, source.decimals)) throw new Error('This exceeds the sample balance.');
-    const rates = { USDT: 100n, USDC: 100n, CAKE: 250n };
-    const output = value * rates[source.key] / rates[target.key];
-    modal('Review swap', metadata([
-      ['You pay', html(formatUnits(value, source.decimals) + ' ' + source.symbol)],
-      ['Sample output', html(formatUnits(output, target.decimals, 6) + ' ' + target.symbol)],
-      ['Slippage', slippage / 100 + '%']
-    ]) + '<p class="callout">Connect your wallet for an on-chain quote.</p>' + okay('Connect wallet', 'connect', 'wallet'));
-    return;
-  }
-  const context = selectedContext();
-  const { provider, network, account } = context;
-  await assertContext(context);
-  const [currentFunds, quote, approved] = await Promise.all([
-    tokenBalance(provider, source.address, account),
-    quoteSwap(provider, network, value, source.address, target.address, slippage),
-    allowance(provider, source.address, account, network.router)
-  ]);
-  if (value > currentFunds) throw new Error('This wallet has insufficient ' + source.symbol + '.');
-  await assertContext(context);
-  const action = approved >= value ? 'swap' : approved === 0n ? 'approve' : 'reset';
-  const labels = { swap: 'Sign swap', approve: 'Approve exact amount', reset: 'Reset allowance' };
-  const notes = {
-    swap: 'The swap uses the minimum amount shown above and expires 5 minutes after the quote.',
-    approve: 'Approve this amount for PancakeSwap V2, then review the swap again after confirmation.',
-    reset: 'The router already has a lower allowance. Reset it to zero, then review the swap again.'
-  };
-  const spent = formatUnits(value, source.decimals) + ' ' + source.symbol;
-  modal('Review swap', metadata([
-    ['Network', network.label], ['You pay', html(spent)],
-    ['Source token', txLink(network, source.address, 'address')],
-    ['Output token', txLink(network, target.address, 'address')],
-    ['Estimated output', html(formatUnits(quote.output, target.decimals) + ' ' + target.symbol)],
-    ['Minimum output', html(formatUnits(quote.minimum, target.decimals) + ' ' + target.symbol)],
-    ['Route', html(quote.path.length === 3 ? source.symbol + ' → WBNB → ' + target.symbol : source.symbol + ' → ' + target.symbol)],
-    ['Router', txLink(network, network.router, 'address')]
-  ]) + '<p class="callout">' + notes[action] + '</p>' + okay(labels[action], 'confirm', 'wallet'), async () => {
-    await assertContext(context);
-    const currentAllowance = await allowance(provider, source.address, account, network.router);
-    if (currentAllowance !== approved) throw new Error('The allowance changed. Review a new quote.');
-    if (action === 'swap' && Date.now() / 1000 > quote.deadline) throw new Error('This quote expired. Review a new quote.');
-    const transaction = action === 'swap' ? swapTransaction(network, quote, account) :
-      approval(source.address, account, network.router, action === 'reset' ? 0n : quote.value);
-    await simulate(provider, transaction, action !== 'swap');
-    const record = await broadcast(context, transaction, {
-      kind: 'swap', title: action === 'swap' ? 'Swapped ' + source.symbol + ' for ' + target.symbol :
-        action === 'reset' ? 'Reset ' + source.symbol + ' allowance' : 'Approved ' + source.symbol,
-      subtitle: 'PancakeSwap V2', amount: action === 'swap' ? '−' + spent : ''
-    });
-    if (action === 'swap') state.swap.amount = '';
-    submitted(record, network);
-  });
-}
-
-function registerDialog() {
-  if (!state.account) return connectDialog();
-  const context = selectedContext();
-  modal('Register agent ID', metadata([['Network', context.network.label], ['Initial payment address', '<span class="code">' + state.account + '</span>']]) +
-    '<p class="callout">The registry assigns a numeric ID when the transaction confirms. Find it under Agent directory or Activity.</p>' +
-    okay('Sign registration', 'confirm', 'wallet'), async () => {
-    await assertContext(context);
-    const transaction = { from: context.account, to: context.network.registry, data: ABI.register, value: '0x0' };
-    await simulate(context.provider, transaction);
-    const record = await broadcast(context, transaction, { kind: 'agents', title: 'Registered an agent', subtitle: 'ERC-8004', amount: '' });
-    submitted(record, context.network);
-  });
-}
-
-async function lookup(form) {
-  const id = agentId(new FormData(form).get('id'));
-  const context = state.account ? selectedContext() : null;
-  const entry = context ? await resolveLive(context, id) : previewAgent(id);
-  const node = $('#lookup-result');
-  if (!node || !form.isConnected) return;
-  node.innerHTML = metadata([
-    ['Agent', html((entry.name ? entry.name + ' · ' : '') + '#' + id)],
-    [context ? 'Payment wallet' : 'Sample wallet', '<span class="code">' + html(entry.recipient) + '</span>']
-  ]) + '<div class="inline result"><button class="button small primary" data-use-id="' + html(id) + '">Use agent ID ' + icon('arrow') +
-    '</button>' + (context ? '<button class="button small" data-copy="' + html(entry.recipient) + '">' + icon('copy') + 'Copy address</button>' : '') + '</div>';
-  paintIcons(node);
-}
-
-async function resolveLive(context, id) {
-  await assertContext(context);
-  const result = await resolveAgent(context.provider, context.network, id);
-  await assertContext(context);
-  return result;
-}
-
-function addTokenDialog() {
-  if (!state.account) {
-    modal('Add a BEP-20 token', '<p class="callout">Connect a wallet to import tokens on ' + net().label + '.</p>' + okay('Connect wallet', 'connect', 'wallet'));
-    return;
-  }
-  modal('Add a BEP-20 token', '<form class="form" id="add-token-form" novalidate><div><div class="label-row"><label for="contract">Contract address</label></div>' +
-    '<div class="control">' + icon('link') + '<input id="contract" name="contract" maxlength="42" placeholder="0x…" autocomplete="off"></div></div>' +
-    '<div class="form-error" role="alert"></div><button class="button primary full" type="submit">Check token ' + icon('search') + '</button></form>');
-}
-
-async function checkToken(form) {
-  const context = selectedContext();
-  await assertContext(context);
-  const contract = address(String(new FormData(form).get('contract')).trim());
-  if (tokenList().some(token => token.key === contract)) throw new Error('This token is already tracked.');
-  const token = await tokenMetadata(context.provider, contract);
-  await assertContext(context);
-  modal('Track token', metadata([
-    ['Token', html(token.name + ' (' + token.symbol + ')')], ['Network', context.network.label],
-    ['Contract', '<span class="code">' + token.address + '</span>']
-  ]) + okay('Add token', 'confirm', 'plus'), async () => {
-    await assertContext(context);
-    if (tokenList().some(entry => entry.key === contract)) throw new Error('This token is already tracked.');
-    state.custom[context.network.id] = [...(state.custom[context.network.id] ?? []), token];
-    save('tokens', state.custom);
-    closeModal();
-    render();
-    void refreshBalances();
-    toast(token.symbol + ' added.');
-  });
-}
-
-function receiveDialog() {
-  if (!state.account) return connectDialog();
-  const ids = activeRows().filter(row => row.kind === 'agents' && row.id).map(row => '#' + row.id);
-  modal('Receive tokens', metadata([
-    ['Network', net().label], ['Wallet address', '<span class="code">' + state.account + '</span>'],
-    ['Registered IDs', ids.length ? html(ids.join(', ')) : 'See Agent directory']
-  ]) + '<button class="button primary full" data-copy="' + state.account + '">' + icon('copy') + 'Copy address</button>');
-}
-
-function syncForm(form) {
-  const values = Object.fromEntries(new FormData(form));
-  if (form.id === 'payment-form') state.pay = values;
-  if (form.id === 'swap-form') state.swap = { ...values, slippage: Number(values.slippage) };
-}
-
-function updatePaymentToken(form) {
-  const token = tokenList().find(entry => entry.key === form.elements.token.value);
-  $('#pay-token-icon').innerHTML = token ? tokenIcon(token.symbol, true) : '';
-  $('#pay-balance').textContent = token && (!state.account || token.balance != null) ?
-    'Available ' + balanceText(token) + ' ' + token.symbol : '';
-  paintIcons(form);
-}
-
-const formActions = { 'payment-form': reviewPayment, 'swap-form': reviewSwap, 'lookup-form': lookup, 'add-token-form': checkToken };
-document.addEventListener('input', event => {
-  const form = event.target.form;
-  if (!form) return;
-  syncForm(form);
-  form.querySelector('.form-error').textContent = '';
-  if (form.id === 'lookup-form') $('#lookup-result').innerHTML = '';
-  if (form.id === 'payment-form' && event.target.name === 'token') updatePaymentToken(form);
-});
-document.addEventListener('submit', async event => {
-  const form = event.target;
-  const run = formActions[form.id];
-  if (!run) return;
+main.addEventListener('submit', async event => {
   event.preventDefault();
-  if (form.dataset.pending) return;
-  const submit = event.submitter || form.querySelector('button:not([type=button])');
-  const error = form.querySelector('.form-error');
-  form.dataset.pending = 'true';
-  if (submit) submit.disabled = true;
-  error.textContent = '';
-  syncForm(form);
-  try { await run(form); }
-  catch (failure) { error.textContent = errorMessage(failure); }
-  finally {
-    delete form.dataset.pending;
-    if (submit) submit.disabled = false;
+  const form = event.target;
+  const values = new FormData(form);
+  const button = form.querySelector('button[type="submit"]');
+  const message = form.querySelector('.form-error');
+  if (!button || button.disabled) return;
+  if (message) message.textContent = '';
+  button.disabled = true;
+  try {
+    if (form.id === 'find') {
+      const name = inputAgentName(values.get('query'), location.href);
+      if (!lookup(name)) throw new Error('There is no published report for ' + name + '.');
+      const next = checkoutLink(name, location.href).hash;
+      if (location.hash === next) navigate();
+      else location.hash = next;
+      return;
+    }
+    if (!live) throw new Error('Live checkout is unavailable in preview mode.');
+    const buyer = address(String(values.get('buyer') ?? '').trim());
+    const offer = lookup(selected || normalizeAgentName(values.get('seller')));
+    if (!offer) throw new Error('Choose a published report.');
+    if (form.id === 'prepare') {
+      const prepared = await prepareCheckout(provider, pilot.checkout, offer, buyer);
+      if (form.isConnected) showPrepared(prepared);
+    } else if (form.id === 'verify') {
+      const receipt = await verifyReportReceipt(provider, pilot.checkout, offer, String(values.get('transaction') ?? '').trim(), buyer);
+      records = [receipt, ...records.filter(row => row.hash !== receipt.hash)];
+      try { localStorage.setItem(storageKey, JSON.stringify(records)); } catch { /* Receipts still work for this session. */ }
+      if (form.isConnected) {
+        notify('Payment verified.');
+        if (location.hash === '#activity') render();
+        else location.hash = '#activity';
+      }
+    }
+  } catch (error) {
+    if (message) message.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
-
-const actions = {
-  menu: button => {
-    document.body.classList.toggle('menu-open');
-    button.setAttribute('aria-expanded', String(document.body.classList.contains('menu-open')));
-  },
-  close: closeModal, connect: connectDialog, disconnect, network: networkDialog,
-  install: async () => {
-    if (await promptInstall()) return;
-    if (onAppleMobile()) modal('Install AgentRail', '<p class="callout">Open this page in Safari. Tap Share, choose Add to Home Screen, then tap Add.</p>');
-  },
-  receive: receiveDialog, register: registerDialog, 'add-token': addTokenDialog,
-  'view-activity': () => { closeModal(); goTo('activity'); },
-  'max-payment': () => {
-    const form = $('#payment-form');
-    const token = tokenList().find(entry => entry.key === form.elements.token.value);
-    if (!token || (token.balance == null && !token.amount)) return;
-    form.elements.amount.value = token.amount || formatUnits(token.balance, token.decimals);
-    syncForm(form);
-    form.querySelector('.form-error').textContent = '';
-    form.elements.amount.focus();
-  },
-  reverse: () => {
-    syncForm($('#swap-form'));
-    [state.swap.from, state.swap.to] = [state.swap.to, state.swap.from];
-    render();
-  },
-  confirm: async () => {
-    if (!confirm || state.writing) return;
-    const run = confirm;
-    state.writing = true;
-    try { await run(); }
-    finally { state.writing = false; }
-  }
-};
 
 document.addEventListener('click', async event => {
   const button = event.target.closest('button');
-  if (!button || button.disabled) return;
-  const { action, useId, network, wallet, tokenSend, copy } = button.dataset;
-  const changesWallet = network != null || wallet != null;
-  if (changesWallet && choosingWallet) return;
-  if (changesWallet) choosingWallet = true;
+  if (!button) return;
   try {
-    if (action === 'confirm' || network != null || wallet != null) button.disabled = true;
-    if (network != null) await selectNetwork(Number(network));
-    else if (wallet != null) await connectWallet(wallet);
-    else if (useId != null) { state.pay.id = useId; goTo('send'); }
-    else if (tokenSend != null) { state.pay.token = tokenSend; goTo('send'); }
-    else if (copy != null) { await navigator.clipboard.writeText(copy); toast('Address copied.'); }
-    else if (Object.hasOwn(actions, action)) await actions[action](button);
-  } catch (error) {
-    if (dialog.open) $('#dialog-error').textContent = errorMessage(error);
-    else toast(errorMessage(error));
-  } finally {
-    if (changesWallet) choosingWallet = false;
-    if (action === 'confirm' || network != null || wallet != null) button.disabled = false;
-  }
+    const { action, receipt } = button.dataset;
+    if (receipt) {
+      const row = records.find(record => record.hash === receipt);
+      if (row) {
+        await navigator.clipboard.writeText(row.title + '\n' + row.agentId + ' · ' + amountLabel(row) + '\n' + chainLink(row.hash));
+        notify('Verified receipt copied.');
+      }
+    } else if (action === 'close') dialog.close();
+    else if (action === 'menu') button.setAttribute('aria-expanded', String(document.body.classList.toggle('menu-open')));
+    else if (action === 'share' || action === 'copy-command') {
+      const value = action === 'copy-command' ? $('#preview-command').value : $('#share-target').dataset.copy;
+      await navigator.clipboard.writeText(value);
+      notify(action === 'copy-command' ? 'Preview command copied.' : 'Payment link copied.');
+    } else if (action === 'install' && !await install() && onAppleMobile()) {
+      modal('Install AgentRail', '<p>In Safari, tap Share, choose Add to Home Screen, and turn on Open as Web App if offered.</p>');
+    }
+  } catch (error) { notify(error.message); }
 });
 
-window.addEventListener('eip6963:announceProvider', event => {
-  const { info, provider } = event.detail ?? {};
-  if (typeof provider?.request === 'function' && typeof info?.uuid === 'string') {
-    providers.set(info.uuid, { name: typeof info.name === 'string' ? info.name.slice(0, 60) : 'Browser wallet', provider });
-  }
-});
-window.dispatchEvent(new Event('eip6963:requestProvider'));
-dialog.addEventListener('cancel', event => {
-  if (state.writing) event.preventDefault();
-  else confirm = null;
-});
 window.addEventListener('hashchange', navigate);
 window.addEventListener('resize', () => drawNetwork($('.hero-art')));
-window.setInterval(checkReceipts, 4_000);
 navigate();
