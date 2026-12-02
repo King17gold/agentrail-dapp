@@ -1,0 +1,91 @@
+name: Build Android and iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm run build:web
+        env:
+          AGENTRAIL_PUBLIC_URL: ${{ vars.AGENTRAIL_PUBLIC_URL }}
+      - working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - working-directory: mobile
+        run: npx --no-install cap add android
+      - working-directory: mobile
+        run: npx --no-install capacitor-assets generate --android --iconBackgroundColor '#101210' --splashBackgroundColor '#101210'
+      - working-directory: mobile/android
+        run: bash ./gradlew :app:assembleDebug
+      - run: cp mobile/android/app/build/outputs/apk/debug/app-debug.apk AgentRail-Android-preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentRail-Android-preview
+          path: AgentRail-Android-preview.apk
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build:web
+        env:
+          AGENTRAIL_PUBLIC_URL: ${{ vars.AGENTRAIL_PUBLIC_URL }}
+      - working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - working-directory: mobile
+        run: npx --no-install cap add ios
+      - working-directory: mobile
+        run: npx --no-install capacitor-assets generate --ios --iconBackgroundColor '#101210' --splashBackgroundColor '#101210'
+      - name: Build the simulator app
+        run: >-
+          xcodebuild -project mobile/ios/App/App.xcodeproj -scheme App
+          -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath mobile/ios/build CODE_SIGNING_ALLOWED=NO build
+      - run: ditto -c -k --keepParent mobile/ios/build/Build/Products/Debug-iphonesimulator/App.app AgentRail-iOS-Simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentRail-iOS-Simulator
+          path: AgentRail-iOS-Simulator.zip
+          if-no-files-found: error
+
+  android-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: android
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgentRail-Android-preview
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" AgentRail-Android-preview.apk
+          else
+            gh release create "$TAG" --verify-tag --prerelease \
+              --notes "Android preview APK. iPhone installation is available through the published web app. Native iPhone distribution requires a separately signed build." \
+              AgentRail-Android-preview.apk
+          fi

@@ -1,0 +1,14 @@
+node_modules/
+mobile/www/
+mobile/android/
+mobile/ios/
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.p8
+*.mobileprovision
+*.ipa
+*.apk
+.DS_Store
