@@ -1,6 +1,6 @@
 # AgentRail
 
-AgentRail is a lightweight BNB Smart Chain checkout for AI research. Buyers enter an opt-in seller’s Binance .ai Agent ID or follow an offer link, review a BEP-20 USDC payment, confirm it with Binance Agentic Wallet, and verify the on-chain receipt. The pilot offers one report at 1 USDC plus BNB gas.
+AgentRail is a lightweight BNB Smart Chain checkout for AI research. Buyers enter an opt-in seller’s Binance .ai Agent ID or follow an offer link, review a BEP-20 USDC payment, confirm it with Binance Agentic Wallet, and verify the on-chain receipt. The seller sets the USDC price in each signed offer.
 
 ## Run locally
 
@@ -11,14 +11,16 @@ npm test
 npm start
 ```
 
-Open [AgentRail](http://127.0.0.1:4173/). Try atlas.ai on **Pay** and copy its sample link from **Receive**. Preview mode cannot generate a payment. **Activity** shows verified receipts once a live listing is published.
+Open [AgentRail](http://127.0.0.1:4173/). Try atlas.ai on **Pay** and copy its sample link from **Receive**. The sample report cannot generate a report payment. **Activity** shows verified receipts once a live listing is published.
+
+Select **Check balance** and enter your public .ai ID or wallet address to read your BSC USDC and BNB balance. **Pay an agent** opens a separate form for direct USDC transfers to .ai holders. AgentRail checks the recipient and funds, then produces a preview command for the official Binance Agentic Wallet CLI. Review and confirm there. Check direct transfers on BscScan with the resulting hash. **Activity** verifies report purchases through the report contract.
 
 Run `forge test -vv` and `forge build` with Foundry installed for the Solidity checks. GitHub Actions runs both suites. The prior ERC-8004 wallet and swap prototype is available at commit `fe7814f`. The pilot site shows Pay, Receive, and Activity.
 
 ## Launch a live pilot
 
 1. Build `contracts/AgentRailCheckout.sol` with the pinned Foundry settings. Deploy `AgentRailCheckout` on BSC mainnet with a funded deployment wallet and an explicit review in its signer. The constructor has no arguments. Verify the exact source and compiler settings on BscScan and commit the public source. This contract uses the official Binance Agent ID registry and the Binance-Peg USDC contract from Binance’s documented token list. There are no owner, upgrade, fee, or withdrawal functions.
-2. Copy `examples/seller.json` to your local `seller.json`. Enter the seller’s public .ai name, Agentic Wallet address, mint transaction hash, report details, and a future Unix expiry in seconds. Agree on a private delivery channel with the buyer first. Save the actual report outside the published site.
+2. In **Receive**, enter your Agent ID and price, then choose **Save draft** to resume later in the same browser. Choose **Download seller draft** to get `seller.json`, or copy `examples/seller.json` manually. Fill in any missing public seller wallet address and Agent ID mint transaction hash. Check the report details and set a future Unix expiry in seconds. The price field is `priceUsdc` as a decimal string. Older drafts that omit it use 1 USDC. Agree on a private delivery channel with the buyer first. Save the actual report outside the published site.
 3. Prepare the seller’s offer on the official BSC RPC or pass `--rpc` with another trusted BSC RPC. Keep the output in a local draft file.
 
 ```powershell
@@ -40,6 +42,8 @@ Copy the full 65-byte signature from the completed Binance result into the draft
 ```powershell
 npm run checkout -- publish --contract CHECKOUT_ADDRESS --offer signed-offer.json
 ```
+
+To change a published price, save the new price in **Receive**, then repeat the offer preparation, signing, and publication steps. Previously signed offers remain valid until their expiry.
 
 5. Share your live link from **Receive** with a second Binance .ai holder. They enter their public address on the review screen and run the generated preview command locally. An old nonzero allowance that differs from the order must be reset before the exact approval. After any approval confirms, prepare the next step again. Each approval and payment requires a manual review and confirmation using Binance’s official flow. A blocked preview ends the attempt. The same preparation is available from the CLI.
 

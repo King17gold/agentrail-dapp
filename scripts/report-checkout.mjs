@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { CHAIN, normalizeOffer, offerTypedData, prepareCheckout, verifyDeployment,
+import { CHAIN, normalizeOffer, offerAmount, offerTypedData, prepareCheckout, verifyDeployment,
   verifyListing, verifyReportReceipt, verifySeller } from '../public/checkout.mjs';
-import { address, receiptAgentId, rpcProvider, units } from '../public/evm.mjs';
-import { REGISTRY, USDC, hash } from '../public/checkout.mjs';
+import { address, receiptAgentId, rpcProvider } from '../public/evm.mjs';
+import { REGISTRY, hash } from '../public/checkout.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const commands = {
@@ -39,7 +39,7 @@ try {
       const agentTokenId = receiptAgentId(mint, { registry: REGISTRY }, address(input.payee));
       if (agentTokenId == null) throw new Error('The mint receipt does not show an Agent ID minted to that seller.');
       const reportHash = '0x' + createHash('sha256').update(await readFile(values.report)).digest('hex');
-      const offer = normalizeOffer({ ...input, mintTx, agentTokenId, reportHash, amount: units('1', USDC.decimals).toString() }, false);
+      const offer = normalizeOffer({ ...input, mintTx, agentTokenId, reportHash, amount: offerAmount(input.priceUsdc) }, false);
       if (Number(offer.expiresAt) <= Math.floor(Date.now() / 1000)) throw new Error('Choose a future offer expiry.');
       await verifySeller(provider, offer);
       const signatureRequest = { method: 'eth_signTypedData_v4', params: [offer.payee, JSON.stringify(offerTypedData(offer, contract))] };

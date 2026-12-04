@@ -1,12 +1,17 @@
 import {
   ABI, NETWORKS, address, allowance, approval, assertChain, gasBalance,
-  receiptAgentId, receiptConfirmsPayment, simulate, tokenBalance
+  receiptAgentId, receiptConfirmsPayment, simulate, tokenBalance, units
 } from './evm.mjs';
 import { keccak256 } from './keccak.mjs';
 
 export const CHAIN = NETWORKS[56];
 export const REGISTRY = '0x60b9262456de011f7d15a54cdd8c48baaa8b022f';
 export const USDC = CHAIN.tokens.find(token => token.symbol === 'USDC');
+
+export function offerAmount(priceUsdc = '1') {
+  if (typeof priceUsdc !== 'string') throw new Error('Enter the USDC price as a decimal string.');
+  return units(priceUsdc, USDC.decimals).toString();
+}
 const URI_ORIGIN = 'https://agentid.prd.space.id';
 const DOMAIN = [
   { name: 'name', type: 'string' }, { name: 'version', type: 'string' },
@@ -141,6 +146,62 @@ function abiString(data) {
   );
 }
 
+function verifyAgentNameUri(agentId, uri) {
+  const label = agentId.slice(0, -3);
+  const metadata = new URL(abiString(uri));
+  if (metadata.origin !== URI_ORIGIN || metadata.username || metadata.password || metadata.search || metadata.hash ||
+      !['/metadata/' + label + '.json', '/metadata/' + agentId + '.json'].includes(metadata.pathname)) {
+    throw new Error('The official Agent ID metadata does not confirm this .ai name.');
+  }
+}
+
+export async function resolveAgentId(provider, input) {
+  const agentId = normalizeAgentName(input);
+  await assertChain(provider, CHAIN);
+  const tokenId = keccak256(agentId.slice(0, -3));
+  const [owner, uri] = await Promise.all([
+    call(provider, REGISTRY, CHECKOUT_ABI.ownerOf + tokenId.slice(2)),
+    call(provider, REGISTRY, CHECKOUT_ABI.tokenURI + tokenId.slice(2))
+  ]).catch(error => {
+    if (/revert/i.test(error.message)) throw new Error('No matching Binance Agent ID was found on BSC.');
+    throw error;
+  });
+  verifyAgentNameUri(agentId, uri);
+  return { agentId, agentTokenId: BigInt(tokenId).toString(), wallet: resultAddress(owner) };
+}
+
+export async function readWalletBalance(provider, input) {
+  const identity = /^0x/i.test(input) ? { wallet: address(input) } : await resolveAgentId(provider, input);
+  await assertChain(provider, CHAIN);
+  const [usdc, bnb] = await Promise.all([
+    tokenBalance(provider, USDC.address, identity.wallet),
+    gasBalance(provider, identity.wallet)
+  ]);
+  await assertChain(provider, CHAIN);
+  return { ...identity, usdc: usdc.toString(), bnb: bnb.toString() };
+}
+
+export async function prepareAgentTransfer(provider, { buyer, recipient, priceUsdc }) {
+  const payer = address(buyer);
+  const value = offerAmount(priceUsdc);
+  const { agentId, wallet: payee } = await resolveAgentId(provider, recipient);
+  if (payer === payee) throw new Error('Choose a different Agent ID to send a payment.');
+  const [credential, balance, bnb] = await Promise.all([
+    call(provider, REGISTRY, ABI.balance + word(payer)),
+    tokenBalance(provider, USDC.address, payer),
+    gasBalance(provider, payer)
+  ]);
+  if (BigInt(dataWord(credential)) === 0n) throw new Error('Use your Binance Agentic Wallet address that holds a .ai Agent ID.');
+  if (balance < BigInt(value)) throw new Error('This wallet has insufficient USDC on BNB Smart Chain.');
+  const transaction = { from: payer, to: USDC.address.toLowerCase(), data: ABI.transfer + word(payee) + word(value), value: '0x0' };
+  const [gas, gasPrice] = await Promise.all([simulate(provider, transaction, true), request(provider, 'eth_gasPrice')]);
+  const fee = gas * BigInt(gasPrice);
+  if (fee > bnb) throw new Error('This wallet needs BNB to pay gas.');
+  await assertChain(provider, CHAIN);
+  return { step: 'transfer', payer, payee, agentId, amount: value, estimatedFeeWei: fee.toString(),
+    transaction, preview: previewCommand(transaction) };
+}
+
 export async function verifySeller(provider, offer) {
   const [mint, owner, uri] = await Promise.all([
     request(provider, 'eth_getTransactionReceipt', offer.mintTx),
@@ -151,12 +212,7 @@ export async function verifySeller(provider, offer) {
       receiptAgentId(mint, { registry: REGISTRY }, offer.payee) !== offer.agentTokenId || resultAddress(owner) !== offer.payee) {
     throw new Error('The official Agent ID mint and current owner must match the seller.');
   }
-  const label = offer.agentId.slice(0, -3);
-  const metadata = new URL(abiString(uri));
-  if (metadata.origin !== URI_ORIGIN || metadata.username || metadata.password || metadata.search || metadata.hash ||
-      !['/metadata/' + label + '.json', '/metadata/' + offer.agentId + '.json'].includes(metadata.pathname)) {
-    throw new Error('The official Agent ID metadata does not confirm this .ai name.');
-  }
+  verifyAgentNameUri(offer.agentId, uri);
 }
 
 export async function verifyDeployment(provider, checkout) {

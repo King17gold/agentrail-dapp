@@ -4,7 +4,8 @@ import { ABI, ZERO } from '../public/evm.mjs';
 import { keccak256 } from '../public/keccak.mjs';
 import {
   CHECKOUT_ABI, REGISTRY, USDC, checkoutLink, inputAgentName, normalizeOffer,
-  offerCall, offerDigest, offerTypedData, prepareCheckout, verifyReportReceipt, verifySeller
+  offerAmount, offerCall, offerDigest, offerTypedData, prepareAgentTransfer, prepareCheckout,
+  readWalletBalance, resolveAgentId, verifyReportReceipt, verifySeller
 } from '../public/checkout.mjs';
 
 const seller = '0x' + '1'.repeat(40);
@@ -45,7 +46,7 @@ function rpc(params = {}) {
       if (method === 'eth_getCode') return '0x6000';
       if (method === 'eth_getTransactionReceipt') return args[0] === mintTx ? mint :
         (Object.hasOwn(params, 'receipt') ? params.receipt : report);
-      if (method === 'eth_getBalance') return '0x1000000000000000';
+      if (method === 'eth_getBalance') return params.bnb ?? '0x1000000000000000';
       if (method === 'eth_gasPrice') return '0x3b9aca00';
       if (method === 'eth_estimateGas') return '0x10000';
       assert.equal(method, 'eth_call');
@@ -63,9 +64,10 @@ function rpc(params = {}) {
         return offerDigest(offer, checkout);
       }
       if (selector === CHECKOUT_ABI.paid) return encoded(params.paid ?? 0);
-      if (selector === ABI.balance) return encoded(to === REGISTRY ? params.holds ?? 1 : amount * 2n);
+      if (selector === ABI.balance) return encoded(to === REGISTRY ? params.holds ?? 1 : params.usdc ?? amount * 2n);
       if (selector === ABI.allowance) return encoded(params.allowance ?? 0);
       if (selector === ABI.approve) return encoded(1);
+      if (selector === ABI.transfer) return encoded(1);
       if (selector === CHECKOUT_ABI.pay) return '0x';
       assert.fail('Unexpected calldata ' + data);
     }
@@ -87,6 +89,42 @@ test('typed ID and shared payment links resolve to the same opt-in offer', () =>
   for (const other of ['https://example.org/#pay/atlas.ai', 'https://example.github.io/Other/#pay/atlas.ai', 'bad.eth']) {
     assert.throws(() => inputAgentName(other, here));
   }
+});
+
+test('seller prices use exact USDC base units and keep older one-USDC drafts compatible', () => {
+  assert.equal(offerAmount(), '1000000000000000000');
+  assert.equal(offerAmount('2.500000000000000001'), '2500000000000000001');
+  for (const value of [2.5, '0', '-2', '2e3', '0.0000000000000000001']) {
+    assert.throws(() => offerAmount(value));
+  }
+  const updated = { ...offer, amount: offerAmount('2.50') };
+  assert.equal(offerTypedData(updated, checkout).message.amount, '2500000000000000000');
+  assert.notEqual(offerDigest(updated, checkout), offerDigest(offer, checkout));
+});
+
+test('reads BSC USDC and gas balances by address or verified Agent ID', async () => {
+  assert.deepEqual(await readWalletBalance(rpc().provider, 'Atlas.ai'), {
+    agentId: 'atlas.ai', agentTokenId: BigInt(keccak256('atlas')).toString(), wallet: seller,
+    usdc: (amount * 2n).toString(), bnb: BigInt('0x1000000000000000').toString()
+  });
+  assert.equal((await readWalletBalance(rpc().provider, buyer)).wallet, buyer);
+  assert.equal((await resolveAgentId(rpc().provider, 'atlas.ai')).agentTokenId, BigInt(keccak256('atlas')).toString());
+  await assert.rejects(readWalletBalance(rpc({ chain: '0x61' }).provider, buyer), /Mainnet/);
+});
+
+test('direct payment targets the verified recipient and prepares a preview without broadcasting', async () => {
+  const { provider, calls } = rpc();
+  const payment = { buyer, recipient: 'atlas.ai', priceUsdc: '1.25' };
+  const prepared = await prepareAgentTransfer(provider, payment);
+  assert.equal(prepared.step, 'transfer');
+  assert.equal(prepared.payee, seller);
+  assert.equal(prepared.transaction.to, USDC.address.toLowerCase());
+  assert.equal(prepared.transaction.data, ABI.transfer + word(seller) + word(1250000000000000000n));
+  assert.equal(prepared.preview[2], 'preview');
+  assert.ok(calls.every(call => call.method !== 'eth_sendTransaction'));
+  await assert.rejects(prepareAgentTransfer(rpc({ usdc: amount }).provider, payment), /insufficient USDC/);
+  await assert.rejects(prepareAgentTransfer(rpc({ bnb: '0x0' }).provider, payment), /needs BNB/);
+  await assert.rejects(prepareAgentTransfer(rpc({ holds: 0 }).provider, payment), /holds a .ai/);
 });
 
 test('wallet request binds the seller, report, amount, expiry, chain and checkout', () => {

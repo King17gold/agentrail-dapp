@@ -1,5 +1,6 @@
 {
   "agentId": "yourname.ai",
+  "priceUsdc": "1.00",
   "payee": "PUBLIC_SELLER_AGENTIC_WALLET_ADDRESS",
   "mintTx": "PUBLIC_BINANCE_AGENT_ID_CLAIM_TRANSACTION_HASH",
   "title": "BNB Chain Agent Payments Brief",
