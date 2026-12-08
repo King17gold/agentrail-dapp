@@ -18,3 +18,5 @@ services:
         generateValue: true
       - key: BSC_RPC_URL
         value: https://bsc-dataseed.bnbchain.org
+      - key: AGENTRAIL_PAY_CONTRACT
+        value: "0x8e389F7a046104aCAe8C221682b2A1C2D575bE34"

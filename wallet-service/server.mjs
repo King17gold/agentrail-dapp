@@ -177,11 +177,40 @@ function payer(req, res) {
 function isBinanceUrl(value) {
   try { const url = new URL(String(value)); return url.protocol === 'https:' && /(^|\.)binance\.com$/.test(url.hostname); } catch { return false; }
 }
-const isAddressBookError = error => /address.?book|white.?list/i.test(String(error?.message) + ' ' + String(error?.code));
+const PAY_CONTRACT = (process.env.AGENTRAIL_PAY_CONTRACT || '0x8e389F7a046104aCAe8C221682b2A1C2D575bE34').trim();
+if (!/^0x[0-9a-f]{40}$/i.test(PAY_CONTRACT)) throw new Error('AGENTRAIL_PAY_CONTRACT must be a contract address.');
 
-function erc20TransferData(to, amountAtomic) {
-  if (!/^0x[0-9a-f]{40}$/i.test(to)) throw new Error('Invalid recipient address.');
-  return '0xa9059cbb' + to.slice(2).toLowerCase().padStart(64, '0') + BigInt(amountAtomic).toString(16).padStart(64, '0');
+const word = value => BigInt(value).toString(16).padStart(64, '0');
+const addressWord = address => {
+  if (!/^0x[0-9a-f]{40}$/i.test(address)) throw new Error('Invalid address.');
+  return address.slice(2).toLowerCase().padStart(64, '0');
+};
+// bytes32 request id: the 16 bytes of the request UUID, left-aligned.
+const requestIdBytes32 = uuid => '0x' + uuid.replace(/-/g, '').toLowerCase().padEnd(64, '0');
+const approveData = (spender, amountAtomic) => '0x095ea7b3' + addressWord(spender) + word(amountAtomic);
+const payData = (uuid, payee, amountAtomic) => '0x97d4df67' + requestIdBytes32(uuid).slice(2) + addressWord(payee) + word(amountAtomic);
+
+async function rpc(method, params) {
+  const response = await fetch(BSC_RPC_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(12_000)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.error || !Object.hasOwn(result, 'result')) throw failure(503, 'BSC_RPC_UNAVAILABLE', 'BNB Smart Chain RPC is unavailable. Please try again.');
+  return result.result;
+}
+
+const readUint = async data => BigInt(await rpc('eth_call', [{ to: USDC, data }, 'latest']) || '0x0');
+
+async function waitForReceipt(txHash, timeoutMs = 90_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const receipt = await rpc('eth_getTransactionReceipt', [txHash]).catch(() => null);
+    if (receipt?.status === '0x1') return receipt;
+    if (receipt?.status === '0x0') throw failure(400, 'APPROVE_FAILED', 'The USDC approval transaction failed on BNB Smart Chain.');
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw failure(504, 'APPROVE_PENDING', 'The USDC approval is still pending on BNB Smart Chain. Wait a moment, then press Pay again.');
 }
 
 function failure(status, code, message, extra) {
@@ -197,35 +226,52 @@ function devModeError(error) {
   return null;
 }
 
-// Fallback when the recipient is not in the payer's Address Book: Developer Mode contract call (ERC-20 transfer).
-async function payWithContractCall(payerId, request, amountAtomic) {
-  const settings = statusData(await runBaw(payerId, ['wallet', 'settings']));
-  const dev = settings.devMode || {};
-  if (!dev.enabled || (dev.expiresAt != null && Number(dev.expiresAt) * 1000 < Date.now())) throw failure(409, 'DEV_MODE_OFF', 'Developer Mode is off.');
-  const addresses = statusData(await runBaw(payerId, ['wallet', 'address'])).addresses || [];
-  const from = addresses.find(item => String(item.binanceChainId) === '56')?.address;
-  if (!from) throw failure(400, 'WALLET_ADDRESS_UNAVAILABLE', 'The payer BSC address is unavailable.');
+// One Developer Mode contract call: preview -> risk check -> execute. Returns the broadcast tx hash.
+async function contractCall(payerId, from, to, inputData) {
   let preview;
   try {
-    preview = statusData(await runBaw(payerId, ['contract-call', 'preview', '--binanceChainId', '56', '--from', from, '--to', USDC,
-      '--value', '0', '--inputData', erc20TransferData(request.payee_address, amountAtomic)]));
+    preview = statusData(await runBaw(payerId, ['contract-call', 'preview', '--binanceChainId', '56', '--from', from, '--to', to,
+      '--value', '0', '--inputData', inputData]));
   } catch (error) {
     const dev = devModeError(error);
     if (dev) throw dev;
     if (/RISK_BLOCKED/i.test(String(error.code))) throw failure(400, 'RISK_BLOCKED', error.message || 'Binance blocked this transaction as high risk.');
     throw error;
   }
+  // Block on RISK items; CAUTION items are informational and do not stop the payment the payer just confirmed.
   const riskItems = [...(preview.risks?.riskDetails || []),
     ...Object.values(preview.risks?.addresses || {}).flatMap(entry => entry?.riskDetails || [])];
-  if (riskItems.length) {
-    throw failure(400, 'RISK_BLOCKED', riskItems.map(item => [item.title, item.description].filter(Boolean).join(': ')).join(' | '));
-  }
+  const blocking = riskItems.filter(item => String(item?.riskType || 'RISK').toUpperCase() !== 'CAUTION');
+  if (riskItems.length) console.log('contract-call preview risks:', JSON.stringify(riskItems.map(item => ({ code: item.code, title: item.title, riskType: item.riskType }))));
+  if (blocking.length) throw failure(400, 'RISK_BLOCKED', blocking.map(item => [item.title, item.description].filter(Boolean).join(': ')).join(' | '));
+  if (preview.simulationResult?.simulationErrorDetail) throw failure(400, 'SIMULATION_FAILED', String(preview.simulationResult.simulationErrorDetail));
   if (typeof preview.requestId !== 'string' || !preview.requestId) throw failure(400, 'PREVIEW_FAILED', 'Binance did not return a preview for this payment.');
   let executed;
   try { executed = statusData(await runBaw(payerId, ['contract-call', 'execute', '--requestId', preview.requestId])); }
   catch (error) { throw devModeError(error) || error; }
-  if (!executed.txHash) throw failure(409, 'APP_CONFIRMATION_REQUIRED', executed.message || 'Please confirm this payment in the Binance App.');
-  return executed;
+  if (!executed.txHash) throw failure(409, 'APP_CONFIRMATION_REQUIRED', (executed.message || 'Please confirm this transaction in the Binance App') + ', then press Pay again.');
+  if (!/^0x[0-9a-f]{64}$/i.test(executed.txHash)) throw failure(400, 'EXECUTE_FAILED', 'Binance Agentic Wallet did not return a transaction hash.');
+  return executed.txHash;
+}
+
+// Pays through the AgentRailPay contract: approve exactly the amount if needed, wait for it, then pay(requestId, payee, amount).
+async function payThroughContract(payerId, request) {
+  const amountAtomic = BigInt(String(request.amount_atomic));
+  const settings = statusData(await runBaw(payerId, ['wallet', 'settings']));
+  const dev = settings.devMode || {};
+  if (!dev.enabled || (dev.expiresAt != null && Number(dev.expiresAt) * 1000 < Date.now())) throw failure(409, 'DEV_MODE_OFF', 'Developer Mode is off.');
+  const addresses = statusData(await runBaw(payerId, ['wallet', 'address'])).addresses || [];
+  const from = addresses.find(item => String(item.binanceChainId) === '56')?.address;
+  if (!from) throw failure(400, 'WALLET_ADDRESS_UNAVAILABLE', 'The payer BSC address is unavailable.');
+  if (from.toLowerCase() === String(request.payee_address).toLowerCase()) throw failure(400, 'SELF_PAYMENT', 'The payer and the recipient are the same wallet.');
+  const balance = await readUint('0x70a08231' + addressWord(from));
+  if (balance < amountAtomic) throw failure(400, 'INSUFFICIENT_USDC', 'Your Agentic Wallet does not have enough USDC on BNB Smart Chain for this payment.');
+  const allowance = await readUint('0xdd62ed3e' + addressWord(from) + addressWord(PAY_CONTRACT));
+  if (allowance < amountAtomic) {
+    const approveHash = await contractCall(payerId, from, USDC, approveData(PAY_CONTRACT, amountAtomic));
+    await waitForReceipt(approveHash);
+  }
+  return contractCall(payerId, from, PAY_CONTRACT, payData(request.id, request.payee_address, amountAtomic));
 }
 
 function pendingLogin(payerId) {
@@ -354,34 +400,21 @@ app.post('/wallet/pay', async (req, res) => {
   try {
     const wallet = statusData(await runBaw(payerId, ['wallet', 'status']));
     if (wallet.status !== 'CONNECTED') return res.status(409).json({ error: 'NOT_CONNECTED' });
-    const rows = await db('payment_requests?select=id,agent_id,payee_address,amount_atomic,status,expires_at&id=eq.' + id + '&limit=1');
+    const rows = await db('payment_requests?select=id,agent_id,payee_address,amount_atomic::text,status,expires_at&id=eq.' + id + '&limit=1');
     const request = rows?.[0];
     if (!request) return res.status(404).json({ error: 'REQUEST_NOT_FOUND' });
     if (!['created', 'seen'].includes(request.status)) return res.status(409).json({ error: 'REQUEST_NOT_OPEN' });
     if (request.expires_at && Date.parse(request.expires_at) <= Date.now()) return res.status(410).json({ error: 'REQUEST_EXPIRED' });
-    const amount = (BigInt(request.amount_atomic) / 10n ** 18n).toString() + (BigInt(request.amount_atomic) % 10n ** 18n ? '.' + (BigInt(request.amount_atomic) % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, '') : '');
-    let result;
-    try {
-      result = statusData(await runBaw(payerId, ['wallet', 'send', '--amount', amount, '--recipient', request.payee_address,
-        '--binanceChainId', '56', '--tokenAddress', USDC]));
-    } catch (error) {
-      if (isAddressBookError(error)) {
-        try { result = await payWithContractCall(payerId, request, request.amount_atomic); }
-        catch (fallbackError) {
-          if (terminal(fallbackError) || ['UNCONNECTED', 'NOT_CONNECTED'].includes(fallbackError.code)) {
-            await deleteSession(payerId).catch(() => {});
-            return res.status(409).json({ error: 'SESSION_EXPIRED' });
-          }
-          fallbackError.extra = { ...(fallbackError.extra || {}), address: request.payee_address };
-          throw fallbackError;
-        }
-      } else if (terminal(error) || ['UNCONNECTED', 'NOT_CONNECTED'].includes(error.code)) {
+    let txHash;
+    try { txHash = await payThroughContract(payerId, request); }
+    catch (error) {
+      if (terminal(error) || ['UNCONNECTED', 'NOT_CONNECTED'].includes(error.code)) {
         await deleteSession(payerId).catch(() => {});
         return res.status(409).json({ error: 'SESSION_EXPIRED' });
-      } else throw error;
+      }
+      error.extra = { ...(error.extra || {}), address: request.payee_address };
+      throw error;
     }
-    const txHash = result.txHash;
-    if (typeof txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(txHash)) throw new Error('Binance Agentic Wallet did not return a transaction hash.');
     const updated = await db('payment_requests?id=eq.' + id + '&status=in.(created,seen)', {
       method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'submitted', payment_tx_hash: txHash.toLowerCase() })
     });

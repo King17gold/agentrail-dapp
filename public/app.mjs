@@ -101,9 +101,8 @@ async function walletApi(path, options = {}) {
   return result;
 }
 
-function devModeMessage(error) {
-  return 'Turn on Developer Mode in your Binance App (Agentic Wallet > Settings > Developer Mode), or add ' + (error.detail?.address || 'the recipient address') +
-    ' to your Address Book (Wallet > Settings > Address Book), then press Pay again.';
+function devModeMessage() {
+  return 'Turn on Developer Mode in your Binance App (Agentic Wallet > Settings > Developer Mode), then press Pay again. AgentRail pays through its BNB Chain contract, which needs Developer Mode.';
 }
 
 async function refreshWallet() {
@@ -415,7 +414,7 @@ async function payRequest() {
   }
   if (!requestId) throw new Error('Open a seller payment link or enter an Agent ID and amount.');
   if (!openedRequest?.payee_address) openedRequest = await requestApi({ action: 'get', id: requestId });
-  const result = await walletApi('/wallet/pay', { method: 'POST', body: JSON.stringify({ requestId }) });
+  const result = await walletApi('/wallet/pay', { method: 'POST', body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(180_000) });
   openedRequest = { ...openedRequest, status: 'submitted', payment_tx_hash: result.txHash };
   paymentRequests = paymentRequests.map(row => row.id === requestId ? { ...row, status: 'submitted', txHash: result.txHash } : row);
   savePaymentRequests();
@@ -514,6 +513,7 @@ document.addEventListener('click', async event => {
     const action = button.dataset.action;
     if (action === 'payer-main') {
       payError = '';
+      if (walletMe.connected) { button.disabled = true; button.textContent = 'Paying through AgentRail contract… (up to a minute)'; }
       try { await payRequest(); }
       catch (error) {
         if (['ADDRESS_NOT_IN_BOOK', 'DEV_MODE_OFF'].includes(error.code)) payError = devModeMessage(error);
