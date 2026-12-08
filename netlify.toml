@@ -3,6 +3,9 @@
   publish = "mobile/www"
   functions = "netlify/functions"
 
+[build.environment]
+  WALLET_SERVICE_URL = "https://agentrail-wallet.onrender.com"
+
 [functions]
   node_bundler = "esbuild"
 

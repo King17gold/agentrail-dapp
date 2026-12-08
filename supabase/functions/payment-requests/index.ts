@@ -9,7 +9,7 @@ const REGISTRY = '0x60b9262456de011f7d15a54cdd8c48baaa8b022f';
 const RPC = 'https://bsc-dataseed.bnbchain.org';
 const USDC = '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d';
 const UINT256_MAX = (1n << 256n) - 1n;
-const USDC_CHECKSUM = '0x8AC76a51cc950d9822d68b83fE1Ad97B32Cd580d';
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
 const ROUND = [
   0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
@@ -80,7 +80,7 @@ function cleanAgentId(value: unknown) {
 }
 
 async function rpc(method: string, params: unknown[]): Promise<any> {
-  const response = await fetch(RPC, {
+  const response = await fetch(Deno.env.get('BSC_RPC_URL') || RPC, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     signal: AbortSignal.timeout(12_000)
@@ -163,7 +163,7 @@ const digest = async (value: string) => hex(new Uint8Array(await crypto.subtle.d
 const randomToken = (bytes = 32) => hex(crypto.getRandomValues(new Uint8Array(bytes)));
 
 async function loadRequest(id: string) {
-  const rows = await db('payment_requests?select=id,agent_id,payee_address,amount_atomic,status,seen_count,created_at,first_seen_at,confirmed_at,payment_tx_hash,payer_address,payment_signature_hash&id=eq.' + id + '&limit=1');
+  const rows = await db('payment_requests?select=id,agent_id,payee_address,amount_atomic,status,seen_count,created_at,expires_at,first_seen_at,confirmed_at,payment_tx_hash,payer_address&id=eq.' + id + '&limit=1');
   if (!Array.isArray(rows) || !rows[0]) throw Object.assign(new Error('Payment request not found.'), { status: 404 });
   return rows[0];
 }
@@ -206,113 +206,35 @@ async function trackView(id: string, viewerId: string) {
   return Number(rows);
 }
 
-let supportedConfig: Promise<Record<string, unknown>> | null = null;
-
-function encodeBase64Json(value: unknown) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-function decodeBase64Json(value: string) {
+async function confirmSubmitted(row: Record<string, unknown>) {
+  if (row.status !== 'submitted' || typeof row.payment_tx_hash !== 'string') return row;
   try {
-    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(value), char => char.charCodeAt(0)))) as Record<string, unknown>;
-  } catch { throw Object.assign(new Error('Invalid PAYMENT-SIGNATURE header.'), { status: 402 }); }
-}
-
-async function b402Request(path: string, value: unknown) {
-  const base = Deno.env.get('B402_API_BASE_URL')?.replace(/\/$/, '');
-  const clientId = Deno.env.get('B402_CLIENT_ID');
-  const accessToken = Deno.env.get('B402_ACCESS_TOKEN');
-  const privateKey = Deno.env.get('B402_PRIVATE_KEY_BASE64');
-  if (!base || !clientId || !accessToken || !privateKey) throw Object.assign(new Error('x402 settlement is not configured.'), { status: 503 });
-  const body = JSON.stringify(value);
-  const timestamp = String(Date.now());
-  const key = await crypto.subtle.importKey('pkcs8', Uint8Array.from(atob(privateKey), char => char.charCodeAt(0)),
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
-  const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(body + timestamp)));
-  let binary = '';
-  for (const byte of signature) binary += String.fromCharCode(byte);
-  const response = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json',
-    'X-Tesla-ClientId': clientId, 'X-Tesla-SignAccessToken': accessToken, 'X-Tesla-Timestamp': timestamp, 'X-Tesla-Signature': btoa(binary) },
-    body, signal: AbortSignal.timeout(20_000) });
-  const result = await response.json().catch(() => null);
-  if (!response.ok || result?.code !== '000000' || !result.data) throw Object.assign(new Error('Binance x402 service rejected the request.'), { status: 502 });
-  return result.data as Record<string, unknown>;
-}
-
-async function x402Payment(id: string, paymentSignature: string, resource: string) {
-  const row = await loadRequest(id);
-  if (row.status === 'confirmed') throw Object.assign(new Error('This payment request is already confirmed.'), { status: 409 });
-  const supported = await (supportedConfig ??= b402Request('/papi/v2/b402/supported', {}).catch(error => { supportedConfig = null; throw error; }));
-  const kinds = supported.kinds as Record<string, unknown>[];
-  const kind = kinds?.find(item => item.x402Version === 2 && item.scheme === 'exact' && item.network === 'eip155:56' &&
-    item.extra && (item.extra as Record<string, unknown>).name === 'USD Coin' &&
-    ['eip3009', 'permit2-exact'].includes(String((item.extra as Record<string, unknown>).assetTransferMethod)));
-  if (!kind) throw Object.assign(new Error('Binance x402 does not report exact USDC support on BNB Smart Chain.'), { status: 503 });
-  const requirement = { scheme: 'exact', network: 'eip155:56', amount: String(row.amount_atomic),
-    asset: USDC_CHECKSUM, payTo: String(row.payee_address), maxTimeoutSeconds: 300, extra: kind.extra };
-  const required = { x402Version: 2, resource: { url: resource, description: 'AgentRail payment request ' + id, mimeType: 'application/json' }, accepts: [requirement] };
-  if (!paymentSignature) {
-    await trackView(id, id);
-    return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeBase64Json(required), 'cache-control': 'no-store' } });
-  }
-  let payload: Record<string, unknown>;
-  try { payload = decodeBase64Json(paymentSignature); }
-  catch (error) { throw error; }
-  const accepted = payload.accepted as Record<string, unknown>;
-  const extra = requirement.extra as Record<string, unknown>;
-  const payloadExtra = accepted?.extra as Record<string, unknown>;
-  const resourceInfo = payload.resource as Record<string, unknown>;
-  if (payload.x402Version !== 2 || accepted?.scheme !== 'exact' || accepted?.network !== requirement.network ||
-      accepted?.amount !== requirement.amount || String(accepted?.asset).toLowerCase() !== USDC_CHECKSUM.toLowerCase() ||
-      String(accepted?.payTo).toLowerCase() !== String(row.payee_address).toLowerCase() || accepted?.maxTimeoutSeconds !== 300 ||
-      !payloadExtra || Object.keys(payloadExtra).length !== Object.keys(extra).length || Object.keys(extra).some(key => payloadExtra[key] !== extra[key]) ||
-      resourceInfo?.url !== resource) throw Object.assign(new Error('Payment does not match the requested amount, token, recipient, or expiry.'), { status: 402 });
-  const signed = payload.payload as Record<string, unknown>;
-  if (!signed || typeof signed.signature !== 'string') throw Object.assign(new Error('Invalid payment signature payload.'), { status: 402 });
-  if (extra.assetTransferMethod === 'eip3009') {
-    const auth = signed.authorization as Record<string, unknown>;
-    if (!auth || String(auth.to).toLowerCase() !== String(row.payee_address).toLowerCase() || auth.value !== requirement.amount ||
-        Number(auth.validBefore) <= Math.floor(Date.now() / 1000) || Number(auth.validBefore) > Math.floor(Date.now() / 1000) + 360 ||
-        !/^0x[0-9a-f]{64}$/i.test(String(auth.nonce))) throw Object.assign(new Error('Payment authorization is expired or does not match the exact amount and recipient.'), { status: 402 });
-  } else {
-    const permit = signed.permit2Authorization as Record<string, unknown>;
-    const permitted = permit?.permitted as Record<string, unknown>;
-    if (!permit || String(permitted?.token).toLowerCase() !== USDC_CHECKSUM.toLowerCase() || permitted?.amount !== requirement.amount ||
-        String(permit.spender).toLowerCase() !== String(extra.spenderAddress).toLowerCase() ||
-        String((permit.witness as Record<string, unknown>)?.to).toLowerCase() !== String(row.payee_address).toLowerCase() ||
-        Number(permit.deadline) <= Math.floor(Date.now() / 1000) || Number(permit.deadline) > Math.floor(Date.now() / 1000) + 360) throw Object.assign(new Error('Payment authorization is expired or does not match the exact amount and recipient.'), { status: 402 });
-  }
-  const signatureHash = await digest(JSON.stringify(payload));
-  if (row.payment_signature_hash && row.payment_signature_hash !== signatureHash) throw Object.assign(new Error('Another payment is already pending for this request.'), { status: 409 });
-  const settlement = { x402Version: 2, paymentPayload: payload, paymentRequirements: requirement };
-  if (!row.payment_signature_hash) {
-    const verification = await b402Request('/papi/v2/b402/verify', settlement);
-    if (verification.isValid !== true) throw Object.assign(new Error('Binance x402 rejected the payment signature.'), { status: 402 });
-    const claimed = await db('payment_requests?id=eq.' + id + '&payment_signature_hash=is.null&status=in.(created,seen)', {
-      method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'pending', payment_signature_hash: signatureHash })
-    });
-    if (!Array.isArray(claimed) || !claimed.length) throw Object.assign(new Error('Another payment is already pending for this request.'), { status: 409 });
-  }
-  const deadline = Date.now() + 180_000;
-  let result: Record<string, unknown> = {};
-  do {
-    result = await b402Request('/papi/v2/b402/settle', settlement);
-    if (result.success === true && typeof result.transaction === 'string' && /^0x[0-9a-f]{64}$/i.test(result.transaction)) {
-      await db('payment_requests?id=eq.' + id + '&payment_signature_hash=eq.' + signatureHash + '&status=eq.pending', {
-        method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'confirmed', payment_tx_hash: result.transaction.toLowerCase(),
-          payer_address: result.payer, confirmed_at: new Date().toISOString() })
+    const receipt = await rpc('eth_getTransactionReceipt', [row.payment_tx_hash]);
+    if (!receipt) return row;
+    if (receipt.status === '0x0') {
+      await db('payment_requests?id=eq.' + row.id + '&status=eq.submitted', {
+        method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'failed' })
       });
-      return new Response(null, { status: 200, headers: { 'PAYMENT-RESPONSE': encodeBase64Json({ success: true, transaction: result.transaction,
-        network: 'eip155:56', payer: result.payer }), 'cache-control': 'no-store' } });
+      return { ...row, status: 'failed' };
     }
-    if (result.transaction === '') throw Object.assign(new Error('Binance x402 could not settle this payment.'), { status: 402 });
-    if (Date.now() + 3000 >= deadline) break;
-    await new Promise(resolve => setTimeout(resolve, 3000));
-  } while (Date.now() < deadline);
-  return json({ status: 'pending', txHash: result.transaction || null }, 202, { 'cache-control': 'no-store' });
+    if (receipt.status !== '0x1' || !/^0x[0-9a-f]+$/i.test(String(receipt.blockNumber || ''))) return row;
+    const transfer = (receipt.logs || []).find((log: Record<string, unknown>) => {
+      const topics = log.topics as string[] | undefined;
+      return String(log.address).toLowerCase() === USDC && topics?.[0]?.toLowerCase() === TRANSFER_TOPIC &&
+        typeof topics[1] === 'string' && typeof topics[2] === 'string' && typeof log.data === 'string' &&
+        '0x' + topics[2].slice(-40).toLowerCase() === String(row.payee_address).toLowerCase() &&
+        BigInt(log.data) === BigInt(String(row.amount_atomic));
+    });
+    if (!transfer) return row;
+    const currentBlock = await rpc('eth_blockNumber', []);
+    const confirmations = BigInt(currentBlock) - BigInt(receipt.blockNumber) + 1n;
+    if (confirmations < 3n) return row;
+    const payerAddress = '0x' + (transfer.topics as string[])[1].slice(-40).toLowerCase();
+    await db('payment_requests?id=eq.' + row.id + '&status=eq.submitted&payment_tx_hash=eq.' + row.payment_tx_hash, {
+      method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'confirmed', payer_address: payerAddress, confirmed_at: new Date().toISOString() })
+    });
+    return { ...row, status: 'confirmed', payer_address: payerAddress, confirmed_at: new Date().toISOString() };
+  } catch { return row; }
 }
 
 Deno.serve(async (req: Request) => {
@@ -331,16 +253,10 @@ Deno.serve(async (req: Request) => {
       if (!uuidPattern.test(id)) throw new Error('Invalid payment request link.');
       const row = await loadRequest(id);
       const seenCount = body.viewerId ? await trackView(id, String(body.viewerId)) : row.seen_count;
-      return json({ ...row, seen_count: seenCount }, 200, cors);
+      const current = await confirmSubmitted(row);
+      return json({ ...current, seen_count: seenCount }, 200, cors);
     }
     if (action === 'list') return json({ requests: await listRequests(body) }, 200, cors);
-    if (action === 'x402') {
-      const id = String(body.id ?? '');
-      if (!uuidPattern.test(id)) throw new Error('Invalid payment request link.');
-      const resourceUrl = String(body.resourceUrl ?? '');
-      if (!resourceUrl) throw new Error('Payment resource URL is required.');
-      return await x402Payment(id, String(body.paymentSignature ?? ''), resourceUrl);
-    }
     return json({ error: 'Unknown payment request action.' }, 400, cors);
   } catch (error) {
     const status = Number((error as { status?: number }).status) || 400;

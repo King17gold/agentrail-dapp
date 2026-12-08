@@ -1,0 +1,13 @@
+{
+  "name": "agentrail-wallet-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": {
+    "@binance/agentic-wallet": "1.13.1",
+    "express": "5.1.0",
+    "qrcode": "1.5.4"
+  }
+}

@@ -13,7 +13,7 @@ const staticFiles = new Map([
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json; charset=utf-8']],
   ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
   ...['apple-touch', 'icon-192', 'icon-512'].map(name => ['/icons/' + name + '.png', ['icons/' + name + '.png', 'image/png']]),
-  ...['app', 'evm', 'views', 'visuals', 'mobile', 'checkout', 'pilot', 'live-pilot', 'keccak'].map(name => ['/' + name + '.mjs', [name + '.mjs', 'text/javascript; charset=utf-8']])
+  ...['app', 'evm', 'views', 'visuals', 'mobile', 'checkout', 'pilot', 'live-pilot', 'keccak', 'wallet-config'].map(name => ['/' + name + '.mjs', [name + '.mjs', 'text/javascript; charset=utf-8']])
 ]);
 
 const server = createServer(async (request, response) => {
@@ -23,31 +23,11 @@ const server = createServer(async (request, response) => {
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Content-Security-Policy', [
     "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
-    "connect-src 'self' https://bsc-dataseed.bnbchain.org https://onhpvbvzckkddgknjywj.supabase.co",
+    "connect-src 'self' https://bsc-dataseed.bnbchain.org https://onhpvbvzckkddgknjywj.supabase.co https://agentrail-wallet.onrender.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:"
   ].join('; '));
   const requestId = path?.match(/^\/api\/requests\/([0-9a-f-]+)$/i)?.[1];
-  const payId = path?.match(/^\/api\/pay\/([0-9a-f-]+)$/i)?.[1];
-  if (request.method === 'GET' && payId && uuidPattern.test(payId)) {
-    try {
-      const upstream = await fetch(supabaseUrl + '/functions/v1/payment-requests', {
-        method: 'POST', headers: { 'content-type': 'application/json', apikey: supabaseKey },
-        body: JSON.stringify({ action: 'x402', id: payId, paymentSignature: request.headers['payment-signature'] || '',
-          resourceUrl: `${request.headers['x-forwarded-proto'] || 'https'}://${request.headers.host}${path}` }),
-        signal: AbortSignal.timeout(180_000)
-      });
-      const body = Buffer.from(await upstream.arrayBuffer());
-      for (const name of ['content-type', 'payment-required', 'payment-response', 'retry-after']) {
-        const value = upstream.headers.get(name);
-        if (value) response.setHeader(name, value);
-      }
-      response.writeHead(upstream.status).end(body);
-    } catch {
-      response.writeHead(503, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'Payment service unavailable.' }));
-    }
-    return;
-  }
   if ((request.method === 'POST' && path === '/api/requests') || (request.method === 'GET' && requestId && uuidPattern.test(requestId))) {
     try {
       let action;

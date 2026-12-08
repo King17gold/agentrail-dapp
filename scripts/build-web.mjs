@@ -15,6 +15,8 @@ if ((await lstat(output).catch(error => {
 await rm(output, { recursive: true, force: true });
 await mkdir(output);
 await cp(input, output, { recursive: true });
+const walletServiceUrl = String(process.env.WALLET_SERVICE_URL || '').replace(/\/$/, '');
+await writeFile(join(output, 'wallet-config.mjs'), 'export const walletServiceUrl = ' + JSON.stringify(walletServiceUrl) + ';\n');
 
 const files = (await readdir(output, { recursive: true, withFileTypes: true }))
   .filter(file => file.isFile() && file.name !== 'sw.js')

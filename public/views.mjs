@@ -7,7 +7,7 @@ export const PAGE = {
   swap: ['Swap', 'Swap tokens', 'Exchange BEP-20 tokens on PancakeSwap V2.'],
   agents: ['Agent directory', 'Agent directory', 'Find an agent’s payment wallet or register an ID of your own.'],
   activity: ['Activity', 'Activity', 'Track payments, swaps and registrations submitted through this browser.'],
-  settings: ['Settings', 'Settings', 'Manage your network, wallet connection and tracked tokens.']
+  settings: ['Settings', 'Settings', 'Manage your network and tracked tokens.']
 };
 
 export const SAMPLE_TOKENS = [

@@ -4,7 +4,7 @@ create table if not exists public.payment_requests (
   payee_address text not null check (payee_address ~ '^0x[0-9a-f]{40}$'),
   amount_atomic numeric(78, 0) not null check (amount_atomic > 0),
   owner_token_hash text not null check (owner_token_hash ~ '^[0-9a-f]{64}$'),
-  status text not null default 'created' check (status in ('created', 'seen', 'pending', 'confirmed')),
+  status text not null default 'created' check (status in ('created', 'seen', 'submitted', 'confirmed', 'failed')),
   seen_count integer not null default 0 check (seen_count >= 0),
   created_at timestamptz not null default now(),
   first_seen_at timestamptz,

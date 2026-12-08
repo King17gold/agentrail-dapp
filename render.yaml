@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: agentrail-wallet
+    runtime: node
+    plan: free
+    rootDir: wallet-service
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: SUPABASE_URL
+        value: https://onhpvbvzckkddgknjywj.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SESSION_ENC_KEY
+        generateValue: true
+      - key: BSC_RPC_URL
+        value: https://bsc-dataseed.bnbchain.org
