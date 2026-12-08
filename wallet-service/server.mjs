@@ -235,6 +235,7 @@ async function contractCall(payerId, from, to, inputData) {
   } catch (error) {
     const dev = devModeError(error);
     if (dev) throw dev;
+    if (/INSUFFICIENT_GAS/i.test(String(error.code))) throw failure(400, 'INSUFFICIENT_GAS', 'Your Agentic Wallet needs a little BNB on BNB Smart Chain for gas (about 0.0001 BNB). Add some, then press Pay again.');
     if (/RISK_BLOCKED/i.test(String(error.code))) throw failure(400, 'RISK_BLOCKED', error.message || 'Binance blocked this transaction as high risk.');
     throw error;
   }
@@ -248,7 +249,10 @@ async function contractCall(payerId, from, to, inputData) {
   if (typeof preview.requestId !== 'string' || !preview.requestId) throw failure(400, 'PREVIEW_FAILED', 'Binance did not return a preview for this payment.');
   let executed;
   try { executed = statusData(await runBaw(payerId, ['contract-call', 'execute', '--requestId', preview.requestId])); }
-  catch (error) { throw devModeError(error) || error; }
+  catch (error) {
+    if (/INSUFFICIENT_GAS/i.test(String(error.code))) throw failure(400, 'INSUFFICIENT_GAS', 'Your Agentic Wallet needs a little BNB on BNB Smart Chain for gas (about 0.0001 BNB). Add some, then press Pay again.');
+    throw devModeError(error) || error;
+  }
   if (!executed.txHash) throw failure(409, 'APP_CONFIRMATION_REQUIRED', (executed.message || 'Please confirm this transaction in the Binance App') + ', then press Pay again.');
   if (!/^0x[0-9a-f]{64}$/i.test(executed.txHash)) throw failure(400, 'EXECUTE_FAILED', 'Binance Agentic Wallet did not return a transaction hash.');
   return executed.txHash;
