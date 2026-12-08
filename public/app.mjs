@@ -101,6 +101,11 @@ async function walletApi(path, options = {}) {
   return result;
 }
 
+function devModeMessage(error) {
+  return 'Turn on Developer Mode in your Binance App (Agentic Wallet > Settings > Developer Mode), or add ' + (error.detail?.address || 'the recipient address') +
+    ' to your Address Book (Wallet > Settings > Address Book), then press Pay again.';
+}
+
 async function refreshWallet() {
   try { walletMe = await walletApi('/wallet/me'); }
   catch { walletMe = { connected: false }; }
@@ -495,7 +500,7 @@ main.addEventListener('submit', async event => {
   payError = '';
   try { await payRequest(); }
   catch (error) {
-    if (error.code === 'ADDRESS_NOT_IN_BOOK') payError = 'Add ' + (error.detail?.address || '') + ' to your Binance App Address Book (Wallet > Settings > Address Book), then press Pay again.';
+    if (['ADDRESS_NOT_IN_BOOK', 'DEV_MODE_OFF'].includes(error.code)) payError = devModeMessage(error);
     else if (['NOT_CONNECTED', 'SESSION_EXPIRED'].includes(error.code)) { walletMe = { connected: false }; connectFlow = null; payError = ''; }
     else payError = error.detail?.message || error.message;
     render();
@@ -511,7 +516,7 @@ document.addEventListener('click', async event => {
       payError = '';
       try { await payRequest(); }
       catch (error) {
-        if (error.code === 'ADDRESS_NOT_IN_BOOK') payError = 'Add ' + (error.detail?.address || '') + ' to your Binance App Address Book (Wallet > Settings > Address Book), then press Pay again.';
+        if (['ADDRESS_NOT_IN_BOOK', 'DEV_MODE_OFF'].includes(error.code)) payError = devModeMessage(error);
         else if (['NOT_CONNECTED', 'SESSION_EXPIRED'].includes(error.code)) { walletMe = { connected: false }; connectFlow = null; payError = ''; }
         else payError = error.detail?.message || error.message;
         render();
