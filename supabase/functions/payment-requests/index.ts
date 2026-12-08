@@ -1,5 +1,6 @@
 const ALLOWED_ORIGINS = new Set([
   'https://king17gold.github.io',
+  'https://agentrailbsc.netlify.app',
   'http://localhost:8000',
   'http://127.0.0.1:8000',
   ...(Deno.env.get('AGENTRAIL_PUBLIC_ORIGINS') || '').split(',').map(origin => origin.trim()).filter(Boolean)
