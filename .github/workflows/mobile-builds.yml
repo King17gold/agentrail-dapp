@@ -22,8 +22,6 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: npm run build:web
-        env:
-          AGENTRAIL_PUBLIC_URL: ${{ vars.AGENTRAIL_PUBLIC_URL }}
       - working-directory: mobile
         run: npm install --no-audit --no-fund
       - working-directory: mobile
@@ -47,8 +45,6 @@ jobs:
         with:
           node-version: '22'
       - run: npm run build:web
-        env:
-          AGENTRAIL_PUBLIC_URL: ${{ vars.AGENTRAIL_PUBLIC_URL }}
       - working-directory: mobile
         run: npm install --no-audit --no-fund
       - working-directory: mobile

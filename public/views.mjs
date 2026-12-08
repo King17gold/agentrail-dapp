@@ -144,21 +144,11 @@ export function agentsPage(state, preview, records) {
     '<form class="form" id="lookup-form" novalidate><div><div class="label-row"><label for="lookup-id">Agent ID</label></div>' +
     '<div class="control">' + icon('hash') + '<input id="lookup-id" name="id" inputmode="numeric" maxlength="79" placeholder="e.g. 1042"></div></div>' +
     '<div class="form-error" role="alert"></div><button class="button primary full">Resolve agent ' + icon('search') + '</button></form><div class="result" id="lookup-result"></div></section>' +
-    '<section class="panel section-panel"><h2>Register an agent</h2><p>Mint an ERC-8004 identity with your connected wallet as its initial payment address.</p>' +
+    '<section class="panel section-panel"><h2>Register an agent</h2><p>Mint an ERC-8004 identity with your wallet as its initial payment address.</p>' +
     '<button class="button" data-action="register">' + icon('plus') + 'Register agent ID</button></section></div>' +
     '<section class="panel section-panel"><h2>' + (preview ? 'Sample agents' : 'Your registered IDs') + '</h2><p>' +
     (preview ? 'Try one of these IDs in a preview payment.' : 'Registrations submitted through this browser for this wallet.') + '</p>' +
     (items.length ? '<ul class="data-list">' + items.map(entry => '<li><div class="asset-identity"><span class="activity-mark agents" data-icon="agents"></span><div><strong>' +
       html(entry.name || ('Agent #' + entry.id)) + '</strong><small>' + (preview ? '#' + entry.id : html(shortAddress(state.account))) + '</small></div></div>' +
       '<button class="link-button" type="button" data-use-id="' + html(entry.id) + '">Use ID ' + icon('arrow') + '</button></li>').join('') + '</ul>' : '') + '</section></div>';
-}
-
-export function settingsPage(state, network, tokens) {
-  return '<div class="section-grid"><section class="panel section-panel"><h2>Wallet &amp; network</h2><p>Choose a BNB Smart Chain network and connect your signer.</p>' +
-    '<dl class="metadata"><div><dt>Wallet</dt><dd class="code">' + (state.account ? html(state.account) : 'Disconnected') +
-    '</dd></div><div><dt>Network</dt><dd>' + network.label + '</dd></div><div><dt>Chain ID</dt><dd>' + network.id +
-    '</dd></div><div><dt>Identity registry</dt><dd>' + txLink(network, network.registry, 'address') +
-    '</dd></div></dl><div class="inline result"><button class="button small" data-action="network">Change network</button>' +
-    '<button class="button small" data-action="connect">' + (state.account ? 'Manage wallet' : 'Connect wallet') + '</button></div></section>' +
-    assets(tokens, !state.account) + '</div>';
 }

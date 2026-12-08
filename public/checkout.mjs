@@ -181,27 +181,6 @@ export async function readWalletBalance(provider, input) {
   return { ...identity, usdc: usdc.toString(), bnb: bnb.toString() };
 }
 
-export async function prepareAgentTransfer(provider, { buyer, recipient, priceUsdc }) {
-  const payer = address(buyer);
-  const value = offerAmount(priceUsdc);
-  const { agentId, wallet: payee } = await resolveAgentId(provider, recipient);
-  if (payer === payee) throw new Error('Choose a different Agent ID to send a payment.');
-  const [credential, balance, bnb] = await Promise.all([
-    call(provider, REGISTRY, ABI.balance + word(payer)),
-    tokenBalance(provider, USDC.address, payer),
-    gasBalance(provider, payer)
-  ]);
-  if (BigInt(dataWord(credential)) === 0n) throw new Error('Use your Binance Agentic Wallet address that holds a .ai Agent ID.');
-  if (balance < BigInt(value)) throw new Error('This wallet has insufficient USDC on BNB Smart Chain.');
-  const transaction = { from: payer, to: USDC.address.toLowerCase(), data: ABI.transfer + word(payee) + word(value), value: '0x0' };
-  const [gas, gasPrice] = await Promise.all([simulate(provider, transaction, true), request(provider, 'eth_gasPrice')]);
-  const fee = gas * BigInt(gasPrice);
-  if (fee > bnb) throw new Error('This wallet needs BNB to pay gas.');
-  await assertChain(provider, CHAIN);
-  return { step: 'transfer', payer, payee, agentId, amount: value, estimatedFeeWei: fee.toString(),
-    transaction, preview: previewCommand(transaction) };
-}
-
 export async function verifySeller(provider, offer) {
   const [mint, owner, uri] = await Promise.all([
     request(provider, 'eth_getTransactionReceipt', offer.mintTx),

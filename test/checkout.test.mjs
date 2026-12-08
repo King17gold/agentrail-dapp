@@ -4,7 +4,7 @@ import { ABI, ZERO } from '../public/evm.mjs';
 import { keccak256 } from '../public/keccak.mjs';
 import {
   CHECKOUT_ABI, REGISTRY, USDC, checkoutLink, inputAgentName, normalizeOffer,
-  offerAmount, offerCall, offerDigest, offerTypedData, prepareAgentTransfer, prepareCheckout,
+  offerAmount, offerCall, offerDigest, offerTypedData, prepareCheckout,
   readWalletBalance, resolveAgentId, verifyReportReceipt, verifySeller
 } from '../public/checkout.mjs';
 
@@ -110,21 +110,6 @@ test('reads BSC USDC and gas balances by address or verified Agent ID', async ()
   assert.equal((await readWalletBalance(rpc().provider, buyer)).wallet, buyer);
   assert.equal((await resolveAgentId(rpc().provider, 'atlas.ai')).agentTokenId, BigInt(keccak256('atlas')).toString());
   await assert.rejects(readWalletBalance(rpc({ chain: '0x61' }).provider, buyer), /Mainnet/);
-});
-
-test('direct payment targets the verified recipient and prepares a preview without broadcasting', async () => {
-  const { provider, calls } = rpc();
-  const payment = { buyer, recipient: 'atlas.ai', priceUsdc: '1.25' };
-  const prepared = await prepareAgentTransfer(provider, payment);
-  assert.equal(prepared.step, 'transfer');
-  assert.equal(prepared.payee, seller);
-  assert.equal(prepared.transaction.to, USDC.address.toLowerCase());
-  assert.equal(prepared.transaction.data, ABI.transfer + word(seller) + word(1250000000000000000n));
-  assert.equal(prepared.preview[2], 'preview');
-  assert.ok(calls.every(call => call.method !== 'eth_sendTransaction'));
-  await assert.rejects(prepareAgentTransfer(rpc({ usdc: amount }).provider, payment), /insufficient USDC/);
-  await assert.rejects(prepareAgentTransfer(rpc({ bnb: '0x0' }).provider, payment), /needs BNB/);
-  await assert.rejects(prepareAgentTransfer(rpc({ holds: 0 }).provider, payment), /holds a .ai/);
 });
 
 test('wallet request binds the seller, report, amount, expiry, chain and checkout', () => {

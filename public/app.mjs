@@ -1,7 +1,7 @@
 import { address, formatUnits, rpcProvider } from './evm.mjs';
 import {
   CHAIN, USDC, checkoutLink, inputAgentName, normalizeAgentName, offerAmount,
-  prepareAgentTransfer, prepareCheckout, readWalletBalance, verifyReportReceipt
+  prepareCheckout, readWalletBalance, verifyReportReceipt
 } from './checkout.mjs';
 import { pilot, pilotSeller, sampleOffer } from './pilot.mjs';
 import { supabaseConfig } from './supabase-config.mjs';
@@ -20,7 +20,6 @@ const walletKey = 'agentrail-public-wallet-v1';
 const live = Boolean(pilot.checkout && pilot.offers.length);
 const offers = live ? pilot.offers : [sampleOffer];
 const provider = rpcProvider(CHAIN.rpc);
-const PAYMENT_CONFIRMATIONS = 12;
 const pages = { pay: 'Pay', 'pay-agent': 'Pay an agent', receive: 'Receive', requests: 'Requests', request: 'Payment request', activity: 'Activity' };
 const amountLabel = offer => formatUnits(offer.amount, USDC.decimals) + ' USDC';
 const lookup = name => offers.find(offer => offer.agentId === name);
@@ -32,8 +31,6 @@ let savedDraft = readDraft();
 let paymentRequests = readPaymentRequests();
 let openedRequest;
 let openedRequestId;
-let pendingRequestPayment;
-let pendingAgentPayment;
 let walletInput = readWalletInput();
 let walletBalance = null;
 let walletRead = 0;
@@ -68,7 +65,7 @@ function readPaymentRequests() {
 }
 
 function requestUrl(request) {
-  return new URL('#request/' + encodeURIComponent(request.id), location.href).href;
+  return new URL('/api/pay/' + encodeURIComponent(request.id), location.origin).href;
 }
 
 function savePaymentRequests() {
@@ -77,6 +74,20 @@ function savePaymentRequests() {
 }
 
 async function requestApi(body) {
+  if (body.action === 'create') {
+    const response = await fetch('/api/requests', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'The payment request service could not complete this action.');
+    return result;
+  }
+  if (body.action === 'get') {
+    const query = body.viewerId ? '?viewerId=' + encodeURIComponent(body.viewerId) : '';
+    const response = await fetch('/api/requests/' + encodeURIComponent(body.id) + query, { signal: AbortSignal.timeout(20_000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'The payment request service could not complete this action.');
+    return result;
+  }
   if (!supabaseConfig?.url || !supabaseConfig?.publishableKey) throw new Error('The payment request service is not configured yet.');
   const response = await fetch(supabaseConfig.url.replace(/\/$/, '') + '/functions/v1/payment-requests', {
     method: 'POST', headers: { 'content-type': 'application/json', apikey: supabaseConfig.publishableKey },
@@ -206,62 +217,8 @@ async function updateWallet(input) {
   walletInput = result.agentId || result.wallet;
   const strip = $('.balance-strip');
   if (strip) strip.outerHTML = balanceStrip();
-  const sender = $('#direct-pay #buyer');
-  if (sender && !sender.value) sender.value = result.wallet;
   paintIcons();
   return true;
-}
-
-function directPayPanel() {
-  return '<div class="checkout-grid">' + panel('Send USDC by Agent ID', 'Review a direct payment to a Binance .ai holder.',
-    '<form class="form" id="direct-pay" novalidate>' +
-    textField('Recipient Agent ID', 'recipient', 'recipient.ai', 66) +
-    textField('Amount (USDC)', 'priceUsdc', '1.00', 100, '', 'decimal') +
-    errorSlot + primary('Connect wallet and review', 'arrow') + '</form>', 'send') +
-    panel('Pay with a connected wallet', 'Connect a compatible Binance Web3 Wallet or injected EVM wallet to sign in your wallet app.',
-      '<ol class="report-steps"><li>Connect your wallet and switch to BNB Smart Chain.</li><li>Review the resolved Agent ID, amount, and gas estimate.</li><li>Approve the transfer in your wallet, then track its hash on BscScan.</li></ol>' +
-      '<p class="report-helper">This connection uses Binance Web3 Wallet or another compatible EVM wallet. Binance Agentic Wallet does not currently expose this browser connection flow.</p>' +
-      '<a class="link-button" href="#pay">Browse report offers ' + icon('arrow') + '</a>', 'shield') + '</div>';
-}
-
-function injectedWallet() {
-  return window.binancew3w?.ethereum || window.ethereum || null;
-}
-
-async function connectInjectedWallet(wallet) {
-  if (!wallet?.request) throw new Error('No compatible wallet was detected. Open AgentRail in the Binance Web3 Wallet browser or use the Binance Agentic Wallet CLI preview.');
-  const accounts = await wallet.request({ method: 'eth_requestAccounts' });
-  if (!Array.isArray(accounts) || !accounts[0]) throw new Error('Connect a wallet account to continue.');
-  let chainId = await wallet.request({ method: 'eth_chainId' });
-  if (String(chainId).toLowerCase() !== CHAIN.hex) {
-    try { await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN.hex }] }); }
-    catch (error) {
-      if (error.code !== 4902) throw error;
-      await wallet.request({ method: 'wallet_addEthereumChain', params: [{
-        chainId: CHAIN.hex, chainName: CHAIN.chainName,
-        nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 },
-        rpcUrls: [CHAIN.rpc], blockExplorerUrls: [CHAIN.explorer]
-      }] });
-    }
-    chainId = await wallet.request({ method: 'eth_chainId' });
-  }
-  if (String(chainId).toLowerCase() !== CHAIN.hex) throw new Error('Switch your wallet to BNB Smart Chain and try again.');
-  return { wallet, account: address(accounts[0]) };
-}
-
-async function prepareDirectWalletPayment(values) {
-  const connected = await connectInjectedWallet(injectedWallet());
-  const prepared = await prepareAgentTransfer(provider, {
-    buyer: connected.account, recipient: values.recipient, priceUsdc: values.priceUsdc
-  });
-  pendingAgentPayment = { prepared, wallet: connected.wallet };
-  modal('Review agent payment', meta([
-    ['From wallet', prepared.payer], ['Recipient Agent ID', prepared.agentId],
-    ['Recipient wallet', prepared.payee], ['Amount', formatUnits(prepared.amount, USDC.decimals) + ' USDC'],
-    ['Estimated network fee', formatUnits(prepared.estimatedFeeWei, 18) + ' BNB']
-  ]) + '<p>Your wallet will display this USDC transfer for approval. Check the recipient and amount in the wallet before confirming.</p>' +
-  '<button class="button primary full" type="button" data-action="send-agent-payment">' + icon('send') + 'Confirm in connected wallet</button>' +
-  '<p class="report-helper">AgentRail never receives your private key. Your wallet must approve every transfer.</p>');
 }
 
 function featured(offer) {
@@ -315,7 +272,7 @@ function renderReceive() {
     textField('Amount (USDC)', 'priceUsdc', '10.00', 100, draft.priceUsdc, 'decimal') + errorSlot +
     '<button class="button primary" type="submit">' + icon('link') + 'Generate payment link</button>' +
     '<p role="status" class="report-helper draft-status"></p></form>' +
-    '<p class="callout">Request links are stored in Supabase. Buyers can pay from a connected BSC wallet or prepare a Binance Agentic Wallet CLI transfer. Confirmed appears after the exact USDC transfer is verified on chain.</p>', 'link');
+    '<p class="callout">Request links are stored in Supabase. Payment is made by an AI agent using x402 and the Binance Agentic Wallet.</p>', 'link');
   return '<div class="checkout-grid"><div class="stack">' + editor +
     '<a class="button" href="#requests">' + icon('activity') + 'View request history (' + paymentRequests.length + ')</a></div>' +
     panel('Request tracking', 'Each request has a unique reference.',
@@ -333,7 +290,7 @@ function renderRequests() {
   return '<div class="checkout-grid"><div class="stack">' + panel('Payment requests', 'Live status from Supabase; links created in this browser.', rows, 'activity') +
     '<a class="link-button" href="#receive">Create a payment request ' + icon('arrow') + '</a></div>' +
     panel('Payment status', 'Each link has its own request ID.',
-      '<p class="callout">Seen counts distinct browsers that opened the link. Confirmed requires a successful USDC transfer to the wallet resolved for that Agent ID. The same transaction cannot confirm two requests.</p>' +
+      '<p class="callout">Seen counts distinct browsers that opened the link. Confirmed appears after the exact USDC payment is settled on BNB Smart Chain.</p>' +
       '<button class="button" type="button" data-action="refresh-requests">Refresh status</button>', 'shield') + '</div>';
 }
 
@@ -345,24 +302,17 @@ function renderRequest() {
   const amount = requestAmount(openedRequest);
   const isConfirmed = openedRequest.status === 'confirmed';
   const isPending = openedRequest.status === 'pending';
-  const walletPay = !isConfirmed && !isPending && window.ethereum ?
-    '<button class="button primary full" type="button" data-action="pay-request">' + icon('wallet') + 'Connect wallet and pay</button>' : '';
-  const cliPay = !isConfirmed && !isPending ? '<form class="form" id="request-cli" novalidate>' +
-    textField('Your public Agentic Wallet address', 'buyer', '0x…', 42) + errorSlot + primary('Prepare Binance Wallet payment', 'arrow') +
-    '<p class="report-helper">Use the preview with the official Binance Agentic Wallet CLI, review it, and confirm it in Binance Wallet.</p></form>' : '';
   const paymentForm = isConfirmed ? '<p class="callout">Payment confirmed on BNB Smart Chain.</p>' : isPending ?
-    '<p class="callout">A matching transfer is on chain and awaiting ' + PAYMENT_CONFIRMATIONS + ' confirmations.</p>' :
-    walletPay + cliPay;
-  const confirmation = isConfirmed ? '' : '<form class="form" id="request-confirm" novalidate>' +
-    textField('Transaction hash', 'transaction', '0x…', 66) + errorSlot + primary(isPending ? 'Refresh confirmation' : 'Verify payment', 'check') + '</form>';
+    '<p class="callout">Payment submitted and awaiting confirmation on BNB Smart Chain.</p>' :
+    '<p class="callout">Open the payment link with your AI agent. It will request payment and confirm it using x402.</p>';
   const txLink = openedRequest.payment_tx_hash ? '<a class="link-button" href="' + html(chainLink(openedRequest.payment_tx_hash)) + '" target="_blank" rel="noopener noreferrer">View transaction on BscScan ' + icon('external') + '</a>' : '';
   return '<div class="checkout-grid"><div class="stack">' + panel('Payment request', 'Review the recipient and amount before paying.',
     meta([['Agent ID', openedRequest.agent_id], ['Amount', amount + ' USDC'], ['Recipient wallet', openedRequest.payee_address], ['Request reference', openedRequest.id]]) +
-    '<div class="form">' + paymentForm + '</div>' + txLink + confirmation, 'link') +
+    '<div class="form">' + paymentForm + '</div>' + txLink, 'link') +
     '<a class="link-button" href="#pay">Back to AgentRail ' + icon('arrow') + '</a></div>' +
     panel('Request status', 'Live request tracker.',
       '<p class="report-steps">' + html(requestStatus(openedRequest.status)) + ' · Seen ' + html(String(openedRequest.seen_count)) + '</p>' +
-      '<p class="report-helper">The recipient and amount were checked against the request. The payment is verified from the BSC USDC transfer log.</p>', 'activity') + '</div>';
+      '<p class="report-helper">The recipient and amount are checked against the request before x402 settlement.</p>', 'activity') + '</div>';
 }
 
 function receiptPanel(offer) {
@@ -398,7 +348,7 @@ function render() {
   main.innerHTML = '<header class="heading"><div><h1>' + pages[page] + '</h1><p>' + subtitle[page] +
     '</p></div><span class="mode-tag"><i></i>' + (page === 'pay-agent' ? 'Payment review' : live ? 'Mainnet pilot' : 'Report preview') + '</span></header>' +
     (page === 'pay' || page === 'pay-agent' ? balanceStrip() : '') +
-    ({ pay: renderPay, 'pay-agent': directPayPanel, receive: renderReceive, requests: renderRequests, request: renderRequest, activity: renderActivity }[page])();
+    ({ pay: renderPay, 'pay-agent': () => '', receive: renderReceive, requests: renderRequests, request: renderRequest, activity: renderActivity }[page])();
   paintIcons();
   drawNetwork($('.hero-art'));
 }
@@ -447,54 +397,6 @@ function showPrepared(prepared) {
     '<p class="callout">' + html(next[step]) + '</p><a class="link-button" href="' + docs + '" target="_blank" rel="noopener noreferrer">Binance CLI instructions ' + icon('external') + '</a>');
 }
 
-function showRequestPrepared(prepared) {
-  pendingRequestPayment = { id: openedRequest.id, prepared, wallet: null };
-  modal('Review payment request', meta([
-    ['Request', openedRequest.id], ['Recipient Agent ID', openedRequest.agent_id],
-    ['Recipient wallet', openedRequest.payee_address], ['Amount', requestAmount(openedRequest) + ' USDC'],
-    ['Buyer wallet', prepared.payer], ['Estimated gas', formatUnits(prepared.estimatedFeeWei, 18) + ' BNB']
-  ]) + '<p>Run this preview with the official Binance Agentic Wallet CLI. Review its parsed transfer, then confirm it in Binance Wallet.</p>' +
-    '<textarea id="preview-command" class="approval-command" readonly aria-label="Binance payment preview command">' + html(prepared.preview.join(' ')) + '</textarea>' +
-    '<button class="button primary" type="button" data-action="copy-command">' + icon('copy') + 'Copy preview command</button>' +
-    '<p class="callout">After the CLI reports a transaction hash, paste it into this request to verify payment.</p>' +
-    '<a class="link-button" href="' + docs + '" target="_blank" rel="noopener noreferrer">Binance CLI instructions ' + icon('external') + '</a>');
-}
-
-async function prepareConnectedRequestPayment() {
-  const { wallet, account } = await connectInjectedWallet(injectedWallet());
-  const prepared = await prepareAgentTransfer(provider, {
-    buyer: account, recipient: openedRequest.agent_id, priceUsdc: requestAmount(openedRequest)
-  });
-  pendingRequestPayment = { id: openedRequest.id, prepared, wallet };
-  modal('Confirm transfer in your wallet', meta([
-    ['Request', openedRequest.id], ['Recipient Agent ID', openedRequest.agent_id],
-    ['Recipient wallet', prepared.payee], ['Amount', requestAmount(openedRequest) + ' USDC'],
-    ['From wallet', prepared.payer], ['Estimated gas', formatUnits(prepared.estimatedFeeWei, 18) + ' BNB']
-  ]) + '<p>Your wallet will show the USDC transfer. Review the recipient and amount, then approve it in the wallet.</p>' +
-    '<button class="button primary full" type="button" data-action="send-request-payment">' + icon('send') + 'Open wallet confirmation</button>' +
-    '<p class="report-helper">AgentRail never receives your private key. Each transfer needs a separate wallet approval.</p>');
-}
-
-async function monitorRequestPayment(id, txHash) {
-  for (let attempt = 0; attempt < 24; attempt++) {
-    try {
-      const result = await requestApi({ action: 'confirm', id, txHash });
-      if (result.status === 'confirmed' || result.status === 'pending') {
-        const row = await requestApi({ action: 'get', id, viewerId: viewerId() });
-        if (page === 'request' && openedRequestId === id) {
-          openedRequest = row;
-          render();
-        }
-        if (result.status === 'confirmed') { notify('Payment confirmed on BNB Smart Chain.'); return; }
-      }
-    } catch (error) {
-      if (!/not confirmed on BNB Smart Chain yet/i.test(error.message)) throw error;
-    }
-    await new Promise(resolve => window.setTimeout(resolve, 4000));
-  }
-  notify('Transaction submitted. Return to this request and verify it again after more BNB Smart Chain confirmations.');
-}
-
 main.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
@@ -541,35 +443,6 @@ main.addEventListener('submit', async event => {
       const next = checkoutLink(name, location.href).hash;
       if (location.hash === next) navigate();
       else location.hash = next;
-      return;
-    }
-    if (form.id === 'direct-pay') {
-      await prepareDirectWalletPayment({ recipient: values.get('recipient'), priceUsdc: values.get('priceUsdc') });
-      return;
-    }
-    if (form.id === 'request-cli') {
-      if (!openedRequest) throw new Error('Payment request details are unavailable.');
-      const prepared = await prepareAgentTransfer(provider, {
-        buyer: String(values.get('buyer') ?? '').trim(),
-        recipient: openedRequest.agent_id,
-        priceUsdc: requestAmount(openedRequest)
-      });
-      if (form.isConnected) showRequestPrepared(prepared);
-      return;
-    }
-    if (form.id === 'request-confirm') {
-      if (!openedRequest) throw new Error('Payment request details are unavailable.');
-      const result = await requestApi({ action: 'confirm', id: openedRequest.id,
-        txHash: String(values.get('transaction') ?? '').trim() });
-      if (result.status === 'awaiting_receipt') {
-        notify('Transaction submitted; waiting for its BNB Smart Chain receipt.');
-        return;
-      }
-      openedRequest = await requestApi({ action: 'get', id: openedRequest.id, viewerId: viewerId() });
-      if (form.isConnected) {
-        notify(result.status === 'confirmed' ? 'Payment confirmed on BNB Smart Chain.' : 'Payment detected; awaiting final confirmations.');
-        render();
-      }
       return;
     }
     if (!live) throw new Error('Live checkout is unavailable in preview mode.');
@@ -622,32 +495,7 @@ document.addEventListener('click', async event => {
   if (!button) return;
   try {
     const { action, receipt } = button.dataset;
-    if (action === 'pay-request') {
-      await prepareConnectedRequestPayment();
-    } else if (action === 'send-agent-payment') {
-      if (!pendingAgentPayment?.wallet?.request || !pendingAgentPayment.prepared) throw new Error('Connect your wallet and prepare the payment again.');
-      const txHash = await pendingAgentPayment.wallet.request({ method: 'eth_sendTransaction', params: [pendingAgentPayment.prepared.transaction] });
-      if (typeof txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(txHash)) throw new Error('The wallet did not return a valid transaction hash.');
-      pendingAgentPayment = null;
-      const transferHash = txHash;
-      modal('Transfer submitted', '<p>Your wallet submitted the USDC transfer.</p>' +
-        '<p class="report-helper">Transaction hash: <span class="code">' + html(transferHash) + '</span></p>' +
-        '<a class="button primary" href="' + html(chainLink(transferHash)) + '" target="_blank" rel="noopener noreferrer">View on BscScan ' + icon('external') + '</a>' +
-        '<p class="report-helper">Wait for the transaction to confirm on BNB Smart Chain before treating the payment as complete.</p>');
-    } else if (action === 'send-request-payment') {
-      if (!pendingRequestPayment?.wallet || !pendingRequestPayment.prepared) throw new Error('Prepare the request payment again.');
-      const id = pendingRequestPayment.id;
-      const txHash = await pendingRequestPayment.wallet.request({ method: 'eth_sendTransaction', params: [pendingRequestPayment.prepared.transaction] });
-      if (typeof txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(txHash)) throw new Error('The wallet did not return a valid transaction hash.');
-      pendingRequestPayment = null;
-      if (dialog.open) dialog.close();
-      if (page === 'request' && openedRequestId === id && openedRequest) {
-        openedRequest = { ...openedRequest, status: 'pending', payment_tx_hash: txHash };
-        render();
-      }
-      notify('Transfer submitted. Waiting for its on-chain receipt.');
-      await monitorRequestPayment(id, txHash);
-    } else if (action === 'refresh-requests') {
+    if (action === 'refresh-requests') {
       await refreshPaymentRequests();
       notify('Request status refreshed.');
     } else if (button.dataset.copyRequest) {
