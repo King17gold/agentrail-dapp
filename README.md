@@ -13,7 +13,7 @@ npm start
 
 Open [AgentRail](http://127.0.0.1:4173/). Try atlas.ai on **Pay** and copy its sample link from **Receive**. The sample report cannot generate a report payment. **Activity** shows verified receipts once a live listing is published.
 
-Select **Check balance** and enter your public .ai ID or wallet address to read your BSC USDC and BNB balance. **Pay an agent** opens a separate form for direct USDC transfers to .ai holders. AgentRail checks the recipient and funds, then produces a preview command for the official Binance Agentic Wallet CLI. Review and confirm there. Check direct transfers on BscScan with the resulting hash. **Activity** verifies report purchases through the report contract.
+Select **Check balance** and enter your public .ai ID or wallet address to read your BSC USDC and BNB balance. **Pay an agent** opens a separate form for direct USDC transfers to .ai holders. In the Binance Web3 Wallet dApp browser or another browser with a compatible injected EVM wallet, connect the wallet, review the resolved recipient and amount, then approve the transfer in the wallet. The app checks the recipient, USDC funds, and estimated BNB gas before asking for approval. Direct sends require this connected wallet flow; Binance Agentic Wallet does not currently expose a compatible browser connection. Check direct transfers on BscScan with the resulting hash. **Activity** verifies report purchases through the report contract.
 
 Run `forge test -vv` and `forge build` with Foundry installed for the Solidity checks. GitHub Actions runs both suites. The prior ERC-8004 wallet and swap prototype is available at commit `fe7814f`. The pilot site shows Pay, Receive, and Activity.
 
@@ -65,9 +65,9 @@ Push the verified source to GitHub. In **Settings → Pages**, choose **GitHub A
 
 - **Android** — Open the HTTPS app in Chrome and choose **Install app**.
 - **iPhone** — Open it in Safari, choose **Share → Add to Home Screen**, and enable **Open as Web App** if shown.
-- **Signing** — The mobile app prepares the transaction. Use the local Binance CLI and your Binance app for confirmation. You can copy the preview command between your devices and return with the transaction hash.
+- **Signing** — Direct transfers and shared payment requests use an injected browser wallet such as Binance Web3 Wallet’s EVM provider; the wallet asks the user to approve each transfer. Binance Agentic Wallet is a separate product and is not supported for direct in-page signing. The app never receives wallet private keys.
 - **Native packaging** — The existing GitHub Actions workflow builds an Android preview APK and iOS Simulator bundle. A physical iPhone release requires Apple signing. The mobile web app is the pilot release target.
 
-The website has no Binance login, wallet session, or private keys. The checkout holds no funds. Binance applies its own wallet risk rules and the on-chain receipt tracks a purchase, while the seller handles report delivery. For the Innovation Award, Binance requires a live product and interactions from at least 30 distinct .ai holder addresses during the submission period. The deadline is December 9, 2026 at 9:00 a.m. Lagos time.
+The website does not receive wallet private keys. Wallet connection and approvals are handled by the selected wallet provider, and each transfer requires explicit wallet approval. The checkout holds no funds. Binance applies its own wallet risk rules and the on-chain receipt tracks a purchase, while the seller handles report delivery. For the Innovation Award, Binance requires a live product and interactions from at least 30 distinct .ai holder addresses during the submission period. The deadline is December 9, 2026 at 9:00 a.m. Lagos time.
 
 [Hackathon rules](https://www.binance.com/en/support/announcement/detail/95f5dbe0ea674a48a739b59e046648bf) · [Binance Agentic Wallet Developer Mode](https://web3.binance.com/en/dev-docs/products/agentic-wallet/use-cases/developer-mode) · [BNB Chain RPC settings](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/)

@@ -33,6 +33,7 @@ let paymentRequests = readPaymentRequests();
 let openedRequest;
 let openedRequestId;
 let pendingRequestPayment;
+let pendingAgentPayment;
 let walletInput = readWalletInput();
 let walletBalance = null;
 let walletRead = 0;
@@ -216,11 +217,51 @@ function directPayPanel() {
     '<form class="form" id="direct-pay" novalidate>' +
     textField('Recipient Agent ID', 'recipient', 'recipient.ai', 66) +
     textField('Amount (USDC)', 'priceUsdc', '1.00', 100, '', 'decimal') +
-    textField('Your public Agentic Wallet address', 'buyer', '0x…', 42, walletBalance?.wallet || (/^0x/i.test(walletInput) ? walletInput : '')) +
-    errorSlot + primary('Review agent payment', 'arrow') + '</form>', 'send') +
-    panel('Pay with Binance Wallet', 'AgentRail checks the recipient, USDC balance, and estimated BNB gas.',
-      '<ol class="report-steps"><li>Review the recipient and payment amount.</li><li>Run the preview in the official Binance Agentic Wallet CLI.</li><li>Confirm there and track the resulting hash on BscScan.</li></ol>' +
+    errorSlot + primary('Connect wallet and review', 'arrow') + '</form>', 'send') +
+    panel('Pay with a connected wallet', 'Connect a compatible Binance Web3 Wallet or injected EVM wallet to sign in your wallet app.',
+      '<ol class="report-steps"><li>Connect your wallet and switch to BNB Smart Chain.</li><li>Review the resolved Agent ID, amount, and gas estimate.</li><li>Approve the transfer in your wallet, then track its hash on BscScan.</li></ol>' +
+      '<p class="report-helper">This connection uses Binance Web3 Wallet or another compatible EVM wallet. Binance Agentic Wallet does not currently expose this browser connection flow.</p>' +
       '<a class="link-button" href="#pay">Browse report offers ' + icon('arrow') + '</a>', 'shield') + '</div>';
+}
+
+function injectedWallet() {
+  return window.binancew3w?.ethereum || window.ethereum || null;
+}
+
+async function connectInjectedWallet(wallet) {
+  if (!wallet?.request) throw new Error('No compatible wallet was detected. Open AgentRail in the Binance Web3 Wallet browser or use the Binance Agentic Wallet CLI preview.');
+  const accounts = await wallet.request({ method: 'eth_requestAccounts' });
+  if (!Array.isArray(accounts) || !accounts[0]) throw new Error('Connect a wallet account to continue.');
+  let chainId = await wallet.request({ method: 'eth_chainId' });
+  if (String(chainId).toLowerCase() !== CHAIN.hex) {
+    try { await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN.hex }] }); }
+    catch (error) {
+      if (error.code !== 4902) throw error;
+      await wallet.request({ method: 'wallet_addEthereumChain', params: [{
+        chainId: CHAIN.hex, chainName: CHAIN.chainName,
+        nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 },
+        rpcUrls: [CHAIN.rpc], blockExplorerUrls: [CHAIN.explorer]
+      }] });
+    }
+    chainId = await wallet.request({ method: 'eth_chainId' });
+  }
+  if (String(chainId).toLowerCase() !== CHAIN.hex) throw new Error('Switch your wallet to BNB Smart Chain and try again.');
+  return { wallet, account: address(accounts[0]) };
+}
+
+async function prepareDirectWalletPayment(values) {
+  const connected = await connectInjectedWallet(injectedWallet());
+  const prepared = await prepareAgentTransfer(provider, {
+    buyer: connected.account, recipient: values.recipient, priceUsdc: values.priceUsdc
+  });
+  pendingAgentPayment = { prepared, wallet: connected.wallet };
+  modal('Review agent payment', meta([
+    ['From wallet', prepared.payer], ['Recipient Agent ID', prepared.agentId],
+    ['Recipient wallet', prepared.payee], ['Amount', formatUnits(prepared.amount, USDC.decimals) + ' USDC'],
+    ['Estimated network fee', formatUnits(prepared.estimatedFeeWei, 18) + ' BNB']
+  ]) + '<p>Your wallet will display this USDC transfer for approval. Check the recipient and amount in the wallet before confirming.</p>' +
+  '<button class="button primary full" type="button" data-action="send-agent-payment">' + icon('send') + 'Confirm in connected wallet</button>' +
+  '<p class="report-helper">AgentRail never receives your private key. Your wallet must approve every transfer.</p>');
 }
 
 function featured(offer) {
@@ -420,26 +461,9 @@ function showRequestPrepared(prepared) {
 }
 
 async function prepareConnectedRequestPayment() {
-  const wallet = window.ethereum;
-  if (!wallet?.request) throw new Error('No compatible browser wallet is connected. Use the Binance Wallet CLI preview below.');
-  const accounts = await wallet.request({ method: 'eth_requestAccounts' });
-  if (!Array.isArray(accounts) || !accounts[0]) throw new Error('Connect a wallet account to continue.');
-  let chainId = await wallet.request({ method: 'eth_chainId' });
-  if (String(chainId).toLowerCase() !== CHAIN.hex) {
-    try { await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN.hex }] }); }
-    catch (error) {
-      if (error.code !== 4902) throw error;
-      await wallet.request({ method: 'wallet_addEthereumChain', params: [{
-        chainId: CHAIN.hex, chainName: CHAIN.chainName,
-        nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 },
-        rpcUrls: [CHAIN.rpc], blockExplorerUrls: [CHAIN.explorer]
-      }] });
-    }
-    chainId = await wallet.request({ method: 'eth_chainId' });
-  }
-  if (String(chainId).toLowerCase() !== CHAIN.hex) throw new Error('Switch your wallet to BNB Smart Chain and try again.');
+  const { wallet, account } = await connectInjectedWallet(injectedWallet());
   const prepared = await prepareAgentTransfer(provider, {
-    buyer: accounts[0], recipient: openedRequest.agent_id, priceUsdc: requestAmount(openedRequest)
+    buyer: account, recipient: openedRequest.agent_id, priceUsdc: requestAmount(openedRequest)
   });
   pendingRequestPayment = { id: openedRequest.id, prepared, wallet };
   modal('Confirm transfer in your wallet', meta([
@@ -520,12 +544,7 @@ main.addEventListener('submit', async event => {
       return;
     }
     if (form.id === 'direct-pay') {
-      const prepared = await prepareAgentTransfer(provider, {
-        buyer: String(values.get('buyer') ?? '').trim(),
-        recipient: values.get('recipient'),
-        priceUsdc: values.get('priceUsdc')
-      });
-      if (form.isConnected) showPrepared(prepared);
+      await prepareDirectWalletPayment({ recipient: values.get('recipient'), priceUsdc: values.get('priceUsdc') });
       return;
     }
     if (form.id === 'request-cli') {
@@ -605,6 +624,16 @@ document.addEventListener('click', async event => {
     const { action, receipt } = button.dataset;
     if (action === 'pay-request') {
       await prepareConnectedRequestPayment();
+    } else if (action === 'send-agent-payment') {
+      if (!pendingAgentPayment?.wallet?.request || !pendingAgentPayment.prepared) throw new Error('Connect your wallet and prepare the payment again.');
+      const txHash = await pendingAgentPayment.wallet.request({ method: 'eth_sendTransaction', params: [pendingAgentPayment.prepared.transaction] });
+      if (typeof txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(txHash)) throw new Error('The wallet did not return a valid transaction hash.');
+      pendingAgentPayment = null;
+      const transferHash = txHash;
+      modal('Transfer submitted', '<p>Your wallet submitted the USDC transfer.</p>' +
+        '<p class="report-helper">Transaction hash: <span class="code">' + html(transferHash) + '</span></p>' +
+        '<a class="button primary" href="' + html(chainLink(transferHash)) + '" target="_blank" rel="noopener noreferrer">View on BscScan ' + icon('external') + '</a>' +
+        '<p class="report-helper">Wait for the transaction to confirm on BNB Smart Chain before treating the payment as complete.</p>');
     } else if (action === 'send-request-payment') {
       if (!pendingRequestPayment?.wallet || !pendingRequestPayment.prepared) throw new Error('Prepare the request payment again.');
       const id = pendingRequestPayment.id;
