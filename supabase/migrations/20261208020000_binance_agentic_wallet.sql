@@ -1,13 +1,13 @@
 alter table public.payment_requests
   add column if not exists expires_at timestamptz not null default (now() + interval '24 hours');
 
+alter table public.payment_requests
+  drop constraint if exists payment_requests_status_check;
+
 update public.payment_requests set status = 'submitted'
   where status = 'pending' and payment_tx_hash is not null;
 update public.payment_requests set status = 'seen'
   where status = 'pending' and payment_tx_hash is null;
-
-alter table public.payment_requests
-  drop constraint if exists payment_requests_status_check;
 
 alter table public.payment_requests
   add constraint payment_requests_status_check

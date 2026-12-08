@@ -16,6 +16,7 @@ const USDC = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const COOKIE = 'agentrail_payer';
 const sessions = new Map();
+const paying = new Set();
 const ROOT = await mkdtemp(join(tmpdir(), 'agentrail-baw-'));
 
 if (!SUPABASE_URL || !SUPABASE_KEY || !process.env.SESSION_ENC_KEY) throw new Error('Required service configuration is missing.');
@@ -59,7 +60,8 @@ async function db(path, init = {}) {
 
 async function readSession(payerId) {
   const rows = await db('wallet_sessions?select=blob&payer_id=eq.' + encodeURIComponent(payerId) + '&limit=1');
-  return Array.isArray(rows) && rows[0]?.blob ? decrypt(rows[0].blob) : { version: 1, files: [] };
+  if (!Array.isArray(rows) || !rows[0]?.blob) return { version: 1, files: [] };
+  try { return decrypt(rows[0].blob); } catch { return { version: 1, files: [] }; }
 }
 
 async function restoreSession(payerId) {
@@ -172,6 +174,15 @@ function payer(req, res) {
   return payerId;
 }
 
+function isBinanceUrl(value) {
+  try { const url = new URL(String(value)); return url.protocol === 'https:' && /(^|\.)binance\.com$/.test(url.hostname); } catch { return false; }
+}
+function pendingLogin(payerId) {
+  for (const [qrCodeId, entry] of sessions) {
+    if (entry.payerId === payerId && entry.state === 'WAITING_APP' && Number(entry.expireAt) > Date.now()) return { qrCodeId, entry };
+  }
+  return null;
+}
 function statusData(result) { return result?.data || {}; }
 function terminal(error) {
   return ['LOGIN_EXPIRED', 'LOGIN_REJECTED', 'LOGIN_CANCELLED', 'PAIRING_LOCKED', 'NO_PENDING_LOGIN'].includes(error.code);
@@ -205,6 +216,7 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 
 app.get('/wallet/me', async (req, res) => {
   const payerId = payer(req, res);
+  if (pendingLogin(payerId)) return res.json({ connected: false });
   try {
     const status = statusData(await runBaw(payerId, ['wallet', 'status']));
     if (status.status !== 'CONNECTED') { await deleteSession(payerId).catch(() => {}); return res.json({ connected: false }); }
@@ -226,10 +238,12 @@ app.get('/wallet/me', async (req, res) => {
 
 app.post('/wallet/connect/start', async (req, res) => {
   const payerId = payer(req, res);
+  const pending = pendingLogin(payerId);
+  if (pending) return res.json({ loginUrl: pending.entry.loginUrl, qrCodeId: pending.qrCodeId, expireAt: pending.entry.expireAt, qrCodeDataUrl: pending.entry.qrCodeDataUrl });
   try {
     const result = statusData(await runBaw(payerId, ['auth', 'signin']));
     if (result.status === 'ALREADY_CONNECTED') return res.json({ state: 'CONNECTED' });
-    if (typeof result.urlForWeb !== 'string' || !result.urlForWeb.startsWith('https://web3.binance.com/')) throw new Error('Binance returned an unexpected sign-in URL.');
+    if (!isBinanceUrl(result.urlForWeb)) throw new Error('Binance returned an unexpected sign-in URL.');
     const qrCodeDataUrl = await QRCode.toDataURL(result.urlForWeb, { margin: 1, width: 240 });
     const current = { payerId, state: 'WAITING_APP', expireAt: result.expireAt, loginUrl: result.urlForWeb, qrCodeDataUrl };
     sessions.set(result.qrCodeId, current);
@@ -284,6 +298,8 @@ app.post('/wallet/pay', async (req, res) => {
   const payerId = payer(req, res);
   const id = String(req.body?.requestId || '');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return res.status(400).json({ error: 'INVALID_REQUEST_ID' });
+  if (paying.has(id)) return res.status(409).json({ error: 'REQUEST_NOT_OPEN' });
+  paying.add(id);
   try {
     const wallet = statusData(await runBaw(payerId, ['wallet', 'status']));
     if (wallet.status !== 'CONNECTED') return res.status(409).json({ error: 'NOT_CONNECTED' });
@@ -298,7 +314,7 @@ app.post('/wallet/pay', async (req, res) => {
       result = statusData(await runBaw(payerId, ['wallet', 'send', '--amount', amount, '--recipient', request.payee_address,
         '--binanceChainId', '56', '--tokenAddress', USDC]));
     } catch (error) {
-      if (/address book/i.test(error.message)) return res.status(400).json({ error: 'ADDRESS_NOT_IN_BOOK', address: request.payee_address });
+      if (/address.?book|white.?list/i.test(error.message + ' ' + error.code)) return res.status(400).json({ error: 'ADDRESS_NOT_IN_BOOK', address: request.payee_address });
       if (terminal(error) || ['UNCONNECTED', 'NOT_CONNECTED'].includes(error.code)) {
         await deleteSession(payerId).catch(() => {});
         return res.status(409).json({ error: 'SESSION_EXPIRED' });
@@ -313,6 +329,7 @@ app.post('/wallet/pay', async (req, res) => {
     if (!Array.isArray(updated) || !updated.length) return res.status(409).json({ error: 'REQUEST_NOT_OPEN' });
     return res.json({ txHash: txHash.toLowerCase() });
   } catch (error) { return responseError(res, error); }
+  finally { paying.delete(id); }
 });
 
 app.post('/wallet/disconnect', async (req, res) => {

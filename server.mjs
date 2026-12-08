@@ -23,7 +23,7 @@ const server = createServer(async (request, response) => {
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Content-Security-Policy', [
     "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
-    "connect-src 'self' https://bsc-dataseed.bnbchain.org https://onhpvbvzckkddgknjywj.supabase.co https://agentrail-wallet.onrender.com",
+    "connect-src 'self' https://bsc-dataseed.bnbchain.org https://onhpvbvzckkddgknjywj.supabase.co https://*.onrender.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:"
   ].join('; '));
