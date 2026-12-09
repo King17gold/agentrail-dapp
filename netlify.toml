@@ -3,9 +3,6 @@
   publish = "mobile/www"
   functions = "netlify/functions"
 
-[build.environment]
-  WALLET_SERVICE_URL = "https://agentrail-wallet.onrender.com"
-
 [functions]
   node_bundler = "esbuild"
 
@@ -13,3 +10,10 @@
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"
   status = 200
+
+# Same-origin proxy to the wallet service, so its session cookie is first-party and survives refresh.
+[[redirects]]
+  from = "/wallet/*"
+  to = "https://agentrail-wallet.onrender.com/wallet/:splat"
+  status = 200
+  force = true

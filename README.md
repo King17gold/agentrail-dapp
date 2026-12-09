@@ -12,7 +12,7 @@ npm run build:web
 npm start
 ```
 
-The frontend build reads `WALLET_SERVICE_URL` and writes it to the generated `mobile/www/wallet-config.mjs`. The local page can render without a wallet service, but wallet connection requires the Render service.
+The web frontend calls the wallet service through the same-origin `/wallet/*` Netlify proxy (see `netlify.toml`), so the session cookie is first-party and survives page refreshes. Native builds can set `WALLET_SERVICE_URL`, which the build writes to the generated `mobile/www/wallet-config.mjs`; leave it empty for the web build. Wallet connection requires the Render service.
 
 ## Services
 
@@ -26,7 +26,7 @@ The Render service lives in `wallet-service`. It runs the Binance Agentic Wallet
 - `BSC_RPC_URL` (optional; defaults to the public BNB Chain RPC)
 - `AGENTRAIL_PAY_CONTRACT` (optional; defaults to the deployed AgentRailPay address)
 
-Deploy the service using `render.yaml`. Set the Netlify build environment variable `WALLET_SERVICE_URL` to the service’s HTTPS origin, then publish the site. The service accepts browser requests only from `https://agentrailbsc.netlify.app`.
+Deploy the service using `render.yaml`. Point the `/wallet/*` rewrite in `netlify.toml` at the service’s HTTPS origin, then publish the site. The service accepts browser requests only from `https://agentrailbsc.netlify.app`.
 
 ## Smart contract: AgentRailPay (BNB Smart Chain mainnet)
 

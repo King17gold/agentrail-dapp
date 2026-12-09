@@ -100,17 +100,28 @@ function viewerIdForBrowser() {
   } catch { return crypto.randomUUID(); }
 }
 
+// Wallet calls go to the same origin (/wallet/*, proxied to the wallet service by Netlify) so the
+// session cookie is a first-party cookie and survives refreshes. A non-empty walletServiceUrl
+// (native app builds) calls the wallet service directly.
 async function walletApi(path, options = {}) {
-  if (!walletServiceUrl) throw new Error('The Binance Agentic Wallet service URL is not configured.');
-  const response = await fetch(walletServiceUrl + path, {
-    ...options, credentials: 'include', signal: options.signal || AbortSignal.timeout(30_000),
-    headers: { ...(options.body ? { 'content-type': 'application/json' } : {}), ...(options.headers || {}) }
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(result.message || result.error || 'Wallet service request failed.');
-    error.code = result.error;
-    error.detail = result;
+  let response;
+  try {
+    response = await fetch((walletServiceUrl || '') + path, {
+      ...options, credentials: walletServiceUrl ? 'include' : 'same-origin', cache: 'no-store', signal: options.signal || AbortSignal.timeout(30_000),
+      headers: { ...(options.body ? { 'content-type': 'application/json' } : {}), ...(options.headers || {}) }
+    });
+  } catch (cause) {
+    const error = new Error('Could not reach the wallet service. Please try again.');
+    error.transient = true;
+    throw error;
+  }
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result === null) {
+    const body = result || {};
+    const error = new Error(body.message || body.error || 'Wallet service request failed.');
+    error.code = body.error;
+    error.detail = body;
+    error.transient = result === null || response.status >= 502;
     throw error;
   }
   return result;
@@ -120,9 +131,16 @@ function devModeMessage() {
   return 'Turn on Developer Mode in your Binance App (Agentic Wallet > Settings > Developer Mode), then press Pay again. AgentRail pays through its BNB Chain contract, which needs Developer Mode.';
 }
 
+// Restores the connected state on page load. The wallet service may be waking up (free plan), so
+// transient failures are retried instead of dropping the user back to "Connect".
 async function refreshWallet() {
-  try { walletMe = await walletApi('/wallet/me'); }
-  catch { walletMe = { connected: false }; }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try { walletMe = await walletApi('/wallet/me'); break; }
+    catch (error) {
+      if (!error.transient || attempt === 3) { walletMe = { connected: false }; break; }
+      await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
   render();
   if (page === 'requests' || page === 'activity') refreshPaymentRequests().catch(() => {});
 }
@@ -444,12 +462,29 @@ async function payRequest() {
   }
   if (!requestId) throw new Error('Open a seller payment link or enter an Agent ID and amount.');
   if (!openedRequest?.payee_address) openedRequest = await requestApi({ action: 'get', id: requestId });
-  const result = await walletApi('/wallet/pay', { method: 'POST', body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(180_000) });
+  let result;
+  try { result = await walletApi('/wallet/pay', { method: 'POST', body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(180_000) }); }
+  catch (error) {
+    // The Netlify proxy gives up after 26 seconds, but the wallet service keeps going. Check the
+    // request instead of reporting a failure for a payment that may still be completing.
+    if (!error.transient) throw error;
+    result = await waitForSubmittedPayment(requestId, error);
+  }
   openedRequest = { ...openedRequest, status: 'submitted', payment_tx_hash: result.txHash };
   paymentRequests = paymentRequests.map(row => row.id === requestId ? { ...row, status: 'submitted', txHash: result.txHash } : row);
   savePaymentRequests();
   render();
   requestPollTimer = setTimeout(() => loadPaymentRequest(requestId), 3000);
+}
+
+async function waitForSubmittedPayment(requestId, cause) {
+  const deadline = Date.now() + 150_000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    const row = await requestApi({ action: 'get', id: requestId }).catch(() => null);
+    if (row && ['submitted', 'confirmed'].includes(row.status) && row.payment_tx_hash) return { txHash: row.payment_tx_hash };
+  }
+  throw cause;
 }
 
 function notify(message) {

@@ -292,6 +292,7 @@ function terminal(error) {
 
 app.disable('x-powered-by');
 app.use((req, res, next) => {
+  res.set('Cache-Control', 'no-store');
   const origin = req.get('origin');
   if (origin && origin !== ORIGIN) return res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' });
   if (origin === ORIGIN) {
