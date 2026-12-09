@@ -275,7 +275,8 @@ async function payThroughContract(payerId, request) {
     const approveHash = await contractCall(payerId, from, USDC, approveData(PAY_CONTRACT, amountAtomic));
     await waitForReceipt(approveHash);
   }
-  return contractCall(payerId, from, PAY_CONTRACT, payData(request.id, request.payee_address, amountAtomic));
+  const txHash = await contractCall(payerId, from, PAY_CONTRACT, payData(request.id, request.payee_address, amountAtomic));
+  return { txHash, from };
 }
 
 function pendingLogin(payerId) {
@@ -410,7 +411,8 @@ app.post('/wallet/pay', async (req, res) => {
     if (!['created', 'seen'].includes(request.status)) return res.status(409).json({ error: 'REQUEST_NOT_OPEN' });
     if (request.expires_at && Date.parse(request.expires_at) <= Date.now()) return res.status(410).json({ error: 'REQUEST_EXPIRED' });
     let txHash;
-    try { txHash = await payThroughContract(payerId, request); }
+    let payerAddress;
+    try { ({ txHash, from: payerAddress } = await payThroughContract(payerId, request)); }
     catch (error) {
       if (terminal(error) || ['UNCONNECTED', 'NOT_CONNECTED'].includes(error.code)) {
         await deleteSession(payerId).catch(() => {});
@@ -420,7 +422,7 @@ app.post('/wallet/pay', async (req, res) => {
       throw error;
     }
     const updated = await db('payment_requests?id=eq.' + id + '&status=in.(created,seen)', {
-      method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'submitted', payment_tx_hash: txHash.toLowerCase() })
+      method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'submitted', payment_tx_hash: txHash.toLowerCase(), ...(/^0x[0-9a-f]{40}$/i.test(payerAddress || '') ? { payer_address: payerAddress.toLowerCase() } : {}) })
     });
     if (!Array.isArray(updated) || !updated.length) return res.status(409).json({ error: 'REQUEST_NOT_OPEN' });
     return res.json({ txHash: txHash.toLowerCase() });

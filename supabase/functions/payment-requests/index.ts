@@ -198,6 +198,26 @@ async function listRequests(body: Record<string, unknown>) {
   return result;
 }
 
+const PUBLIC_COLUMNS = 'id,agent_id,payee_address,amount_atomic,status,seen_count,created_at,expires_at,first_seen_at,confirmed_at,payment_tx_hash,payer_address';
+
+// Public request info only (the same fields a pay link shows). Never returns owner_token_hash.
+async function listPublic(filter: string) {
+  const rows = await db('payment_requests?select=' + PUBLIC_COLUMNS + '&' + filter + '&order=created_at.desc&limit=50');
+  const list = Array.isArray(rows) ? rows : [];
+  const settled = await Promise.all(list.map(row => row.status === 'submitted' ? confirmSubmitted(row) : row));
+  return settled;
+}
+
+async function listByAgent(body: Record<string, unknown>) {
+  return listPublic('agent_id=eq.' + cleanAgentId(body.agentId));
+}
+
+async function listByPayer(body: Record<string, unknown>) {
+  const payer = String(body.payerAddress ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(payer)) throw new Error('Invalid wallet address.');
+  return listPublic('payer_address=eq.' + payer);
+}
+
 async function trackView(id: string, viewerId: string) {
   if (!/^[a-f0-9-]{36}$/i.test(viewerId)) throw new Error('Invalid view identifier.');
   const rows = await db('rpc/mark_agentrail_payment_request_seen', {
@@ -257,6 +277,8 @@ Deno.serve(async (req: Request) => {
       return json({ ...current, seen_count: seenCount }, 200, cors);
     }
     if (action === 'list') return json({ requests: await listRequests(body) }, 200, cors);
+    if (action === 'listByAgent') return json({ requests: await listByAgent(body) }, 200, cors);
+    if (action === 'listByPayer') return json({ requests: await listByPayer(body) }, 200, cors);
     return json({ error: 'Unknown payment request action.' }, 400, cors);
   } catch (error) {
     const status = Number((error as { status?: number }).status) || 400;

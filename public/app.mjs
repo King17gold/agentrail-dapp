@@ -13,6 +13,7 @@ const provider = rpcProvider(CHAIN.rpc);
 const requestsKey = 'agentrail-payment-requests-v1';
 const draftKey = 'agentrail-seller-draft-v1';
 const viewerKey = 'agentrail-payment-viewer-v1';
+const historyAgentsKey = 'agentrail-history-agents-v1';
 const pages = { pay: 'Pay', receive: 'Receive', requests: 'Requests', request: 'Payment request', activity: 'Activity' };
 let page = 'pay';
 let savedDraft = readDraft();
@@ -47,8 +48,22 @@ function readPaymentRequests() {
     const rows = JSON.parse(localStorage.getItem(requestsKey) || '[]');
     return Array.isArray(rows) ? rows.filter(row => typeof row.id === 'string' &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(row.id) &&
-      typeof row.ownerToken === 'string' && /^[0-9a-f]{64}$/i.test(row.ownerToken) && typeof row.agentId === 'string').slice(0, 100) : [];
+      (row.ownerToken === undefined || (typeof row.ownerToken === 'string' && /^[0-9a-f]{64}$/i.test(row.ownerToken))) && typeof row.agentId === 'string').slice(0, 100) : [];
   } catch { return []; }
+}
+
+function readHistoryAgents() {
+  try {
+    const names = JSON.parse(localStorage.getItem(historyAgentsKey) || '[]');
+    return Array.isArray(names) ? names.filter(name => typeof name === 'string' && /^[a-z0-9]{1,63}\.ai$/.test(name)).slice(0, 10) : [];
+  } catch { return []; }
+}
+
+function rememberHistoryAgent(agentId) {
+  const name = String(agentId || '').trim().toLowerCase();
+  if (!/^[a-z0-9]{1,63}\.ai$/.test(name)) return;
+  const names = [name, ...readHistoryAgents().filter(item => item !== name)].slice(0, 10);
+  try { localStorage.setItem(historyAgentsKey, JSON.stringify(names)); } catch { /* storage full or blocked */ }
 }
 
 function savePaymentRequests() {
@@ -67,7 +82,7 @@ async function requestApi(body) {
   else if (body.action === 'get') {
     const viewerId = body.viewerId || viewerIdForBrowser();
     response = await fetch('/api/requests/' + encodeURIComponent(body.id) + '?viewerId=' + encodeURIComponent(viewerId), { signal: AbortSignal.timeout(25_000) });
-  } else if (body.action === 'list') response = await fetch('https://onhpvbvzckkddgknjywj.supabase.co/functions/v1/payment-requests', {
+  } else if (['list', 'listByAgent', 'listByPayer'].includes(body.action)) response = await fetch('https://onhpvbvzckkddgknjywj.supabase.co/functions/v1/payment-requests', {
     method: 'POST', headers: { 'content-type': 'application/json', apikey: 'sb_publishable_PTjxfJPZL_WVG6QGNBG1yw_jxpQUDjn' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(25_000)
   });
@@ -109,6 +124,7 @@ async function refreshWallet() {
   try { walletMe = await walletApi('/wallet/me'); }
   catch { walletMe = { connected: false }; }
   render();
+  if (page === 'requests' || page === 'activity') refreshPaymentRequests().catch(() => {});
 }
 
 function normalizeStatus(status) {
@@ -212,7 +228,9 @@ function renderRequests() {
     (row.seenCount ? ' · Seen ' + html(String(row.seenCount)) : '') + '</small></div><div class="activity-value">' + html(row.amountUsdc) + ' USDC<small>' +
     html(normalizeStatus(row.status)) + '</small></div><button class="icon-button" type="button" data-copy-request="' + html(row.id) + '" aria-label="Copy payment link">' + icon('copy') + '</button></div>').join('') :
     '<p class="empty">Payment links you generate will appear here.</p>';
-  return '<div class="checkout-grid"><div class="stack">' + panel('Payment requests', 'Live status from Supabase; links created in this browser.', rows, 'activity') +
+  const historyForm = '<form class="form" id="history-agent" novalidate>' + textField('Load history for Agent ID', 'historyAgentId', 'name.ai', 70, '', 'text') +
+    '<p class="form-error" role="alert"></p><button class="button" type="submit">Load history</button></form>';
+  return '<div class="checkout-grid"><div class="stack">' + panel('Payment requests', 'Live status from Supabase, loaded by Agent ID and by your connected wallet.', rows + historyForm, 'activity') +
     '<a class="link-button" href="#receive">Create a payment request ' + icon('arrow') + '</a></div>' + panel('Payment status', 'Each link has its own request ID.',
       '<p class="callout">Confirmed means the exact USDC amount reached the Agent ID wallet and passed the confirmation check.</p>' +
       '<button class="button" type="button" data-action="refresh-requests">Refresh status</button>', 'shield') + '</div>';
@@ -290,15 +308,26 @@ async function loadPaymentRequest(id) {
   }
 }
 
+function fromServer(remote, local) {
+  return { ...(local || {}), id: remote.id, agentId: remote.agent_id, amountUsdc: requestAmount(remote), createdAt: remote.created_at,
+    status: remote.status, seenCount: remote.seen_count, txHash: remote.payment_tx_hash || undefined, confirmedAt: remote.confirmed_at };
+}
+
+// Merges server history with the local list (de-duped by id). Never removes local entries.
 async function refreshPaymentRequests() {
-  if (!paymentRequests.length) return;
-  const result = await requestApi({ action: 'list', requests: paymentRequests.map(row => ({ id: row.id, ownerToken: row.ownerToken })) });
-  const byId = new Map(result.requests.map(row => [row.id, row]));
-  paymentRequests = paymentRequests.map(row => {
-    const remote = byId.get(row.id);
-    return remote ? { ...row, status: remote.status, seenCount: remote.seen_count,
-      txHash: remote.payment_tx_hash, confirmedAt: remote.confirmed_at } : row;
-  });
+  for (const row of paymentRequests) rememberHistoryAgent(row.agentId);
+  const calls = [];
+  const owned = paymentRequests.filter(row => row.ownerToken).slice(0, 100);
+  if (owned.length) calls.push(requestApi({ action: 'list', requests: owned.map(row => ({ id: row.id, ownerToken: row.ownerToken })) }));
+  for (const agentId of readHistoryAgents()) calls.push(requestApi({ action: 'listByAgent', agentId }));
+  if (walletMe.connected && /^0x[0-9a-fA-F]{40}$/.test(walletMe.address || '')) calls.push(requestApi({ action: 'listByPayer', payerAddress: walletMe.address }));
+  const results = await Promise.allSettled(calls);
+  const remote = new Map();
+  for (const result of results) if (result.status === 'fulfilled') for (const row of result.value.requests || []) remote.set(row.id, row);
+  if (!remote.size) return;
+  const merged = new Map(paymentRequests.map(row => [row.id, row]));
+  for (const row of remote.values()) merged.set(row.id, fromServer(row, merged.get(row.id)));
+  paymentRequests = [...merged.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 100);
   savePaymentRequests();
   if (page === 'requests' || page === 'activity') render();
 }
@@ -406,6 +435,7 @@ async function payRequest() {
       createdAt: created.createdAt, status: created.status, seenCount: created.seenCount };
     paymentRequests = [row, ...paymentRequests.filter(item => item.id !== row.id)].slice(0, 100);
     savePaymentRequests();
+    rememberHistoryAgent(row.agentId);
     requestId = row.id;
     openedRequestId = requestId;
     page = 'request';
@@ -461,6 +491,22 @@ main.addEventListener('submit', async event => {
     await submitCode(String(new FormData(form).get('code') || '').trim());
     return;
   }
+  if (form.id === 'history-agent') {
+    const slot = form.querySelector('.form-error');
+    slot.textContent = '';
+    try {
+      const agentId = normalizeAgentName(new FormData(form).get('historyAgentId'));
+      const result = await requestApi({ action: 'listByAgent', agentId });
+      rememberHistoryAgent(agentId);
+      const merged = new Map(paymentRequests.map(row => [row.id, row]));
+      for (const row of result.requests || []) merged.set(row.id, fromServer(row, merged.get(row.id)));
+      paymentRequests = [...merged.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 100);
+      savePaymentRequests();
+      render();
+      notify((result.requests || []).length ? 'History loaded for ' + agentId + '.' : 'No payment requests found for ' + agentId + '.');
+    } catch (error) { slot.textContent = error.message; }
+    return;
+  }
   if (form.id === 'seller-request') {
     const submit = form.querySelector('button[type="submit"]');
     const errorSlotEl = form.querySelector('.form-error');
@@ -476,6 +522,7 @@ main.addEventListener('submit', async event => {
         createdAt: created.createdAt, status: created.status, seenCount: created.seenCount };
       paymentRequests = [row, ...paymentRequests.filter(item => item.id !== row.id)].slice(0, 100);
       savePaymentRequests();
+      rememberHistoryAgent(row.agentId);
       const link = requestUrl(row);
       const result = document.createElement('div');
       result.className = 'generated-request';
